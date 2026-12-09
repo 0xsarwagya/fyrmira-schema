@@ -47,6 +47,16 @@ The reserved names:
 - `service: { uuid: "…" }` sets the UUID of the device's own service.
 - `dfu: { transport: mcumgr, bootloader: mcuboot }` declares firmware updates over mcumgr's SMP service, with the MCUboot bootloader.
 
+### In your editor
+
+`fyrmira.schema.json` describes the schema for editors. Put this line at the top of the schema file:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/0xsarwagya/fyrmira-schema/v0.3.0/fyrmira.schema.json
+```
+
+VS Code with Red Hat's YAML extension, and any other editor that runs yaml-language-server, then completes field names, types and SIG names as you type, and underlines an unknown type, a missing `access` or a secret that can be read. The compiler still has the last word: it also checks ranges, sizes and reused UUIDs, which a JSON Schema can't express. `npx fyrmira-schema json-schema` prints the same file for offline use.
+
 ## What it generates
 
 | Access                   | Firmware header                                | TypeScript client                             |
@@ -123,7 +133,7 @@ npm run lint
 npm test
 ```
 
-Linting and formatting are [Ultracite](https://www.ultracite.ai/) on Biome; `npm run lint:fix` applies them. CI also compiles the header generated from `examples/thermo.yaml` with `-Wall -Wextra -Werror -pedantic`, and the client with `tsc --strict`.
+Linting and formatting are [Ultracite](https://www.ultracite.ai/) on Biome; `npm run lint:fix` applies them. `fyrmira.schema.json` is generated from the compiler's own rules: after changing what a schema may contain, run `npm run json-schema`, or a test fails. CI also compiles the header generated from `examples/thermo.yaml` with `-Wall -Wextra -Werror -pedantic`, and the client with `tsc --strict`.
 
 ## Licence
 

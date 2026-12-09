@@ -1,0 +1,1241 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Fyrmira device schema",
+  "description": "One line per Bluetooth characteristic; fyrmira-schema compiles it into a C header, a TypeScript client and docs",
+  "type": "object",
+  "propertyNames": {
+    "type": "string",
+    "pattern": "^[a-z][a-z0-9_]*$"
+  },
+  "properties": {
+    "service": {
+      "description": "Keeps the service UUID the device already ships with",
+      "type": "object",
+      "required": ["uuid"],
+      "additionalProperties": false,
+      "properties": {
+        "uuid": {
+          "description": "A 128-bit UUID the device already ships with, in quotes",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      }
+    },
+    "dfu": {
+      "description": "Adds firmware updates over Bluetooth",
+      "type": "object",
+      "required": ["transport", "bootloader"],
+      "additionalProperties": false,
+      "properties": {
+        "transport": {
+          "const": "mcumgr"
+        },
+        "bootloader": {
+          "const": "mcuboot"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "type": "object",
+    "if": {
+      "required": ["standard"]
+    },
+    "then": {
+      "required": ["standard", "access"],
+      "properties": {
+        "standard": {
+          "description": "A characteristic the Bluetooth SIG defines",
+          "enum": [
+            "battery_level",
+            "temperature",
+            "humidity",
+            "pressure",
+            "manufacturer_name",
+            "model_number",
+            "serial_number",
+            "hardware_revision",
+            "firmware_revision",
+            "software_revision"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "battery_level"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Battery Level",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "battery_level"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "temperature"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Temperature",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "temperature"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "humidity"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Humidity",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "humidity"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "pressure"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Pressure",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "pressure"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "manufacturer_name"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Manufacturer Name String",
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "manufacturer_name"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "model_number"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Model Number String",
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "model_number"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "serial_number"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Serial Number String",
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "serial_number"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "hardware_revision"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Hardware Revision String",
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "hardware_revision"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "firmware_revision"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Firmware Revision String",
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "firmware_revision"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "software_revision"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Software Revision String",
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "software_revision"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        }
+      ]
+    },
+    "else": {
+      "required": ["type", "access"],
+      "properties": {
+        "type": {
+          "description": "How the value travels over the air",
+          "enum": [
+            "u8",
+            "u16",
+            "u32",
+            "i8",
+            "i16",
+            "i32",
+            "f32",
+            "bool",
+            "string",
+            "secret",
+            "command",
+            "enum",
+            "struct"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "u8"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "u8"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "u16"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "u16"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "u32"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "u32"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "i8"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "i8"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "i16"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "i16"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "i32"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "i32"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "f32"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "f32"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "bool"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "bool"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "string"
+              }
+            }
+          },
+          "then": {
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "string"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "secret"
+              }
+            }
+          },
+          "then": {
+            "required": ["max"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "secret"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["write"]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "max": {
+                "description": "The longest length in bytes",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 512
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "command"
+              }
+            }
+          },
+          "then": {
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "command"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["write", "write_without_response"]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "enum"
+              }
+            }
+          },
+          "then": {
+            "required": ["values"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "enum"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "values": {
+                "description": "The names the enum's byte stands for, in order",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 256,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "struct"
+              }
+            }
+          },
+          "then": {
+            "required": ["fields"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "struct"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "fields": {
+                "description": "The struct's members in order, such as { x: i16, y: i16 }",
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                },
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "description": "Shares the struct's scale and unit",
+                      "enum": [
+                        "bool",
+                        "u8",
+                        "u16",
+                        "u32",
+                        "i8",
+                        "i16",
+                        "i32",
+                        "f32"
+                      ]
+                    },
+                    {
+                      "description": "Sets its own scale and unit",
+                      "type": "object",
+                      "required": ["type"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "bool",
+                            "u8",
+                            "u16",
+                            "u32",
+                            "i8",
+                            "i16",
+                            "i32",
+                            "f32"
+                          ]
+                        },
+                        "scale": {
+                          "description": "What one raw step is worth in the unit, such as 0.01",
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        },
+                        "unit": {
+                          "description": "The unit after scaling, in quotes, such as \"°C\"",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

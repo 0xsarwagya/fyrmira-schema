@@ -4,16 +4,20 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { SchemaProblem } from "./index.ts";
 import { compileSchema, findSchemaChanges } from "./index.ts";
+import { createJsonSchema } from "./json-schema.ts";
 
 const USAGE = [
   "Usage: fyrmira-schema <schema.yaml> [--out <folder>]",
   "       fyrmira-schema check <shipped.yaml> <schema.yaml>",
+  "       fyrmira-schema json-schema",
   "",
   "The first writes the C header, the TypeScript client and the docs to the folder (default: gen).",
   "check lists what changed since the shipped schema, and exits 1 if a change breaks apps or firmware in the field.",
+  "json-schema prints the JSON Schema an editor uses to check and complete a schema as you type.",
 ].join("\n");
 const USAGE_ERROR_EXIT_CODE = 2;
 const CHECK_COMMAND = "check";
+const JSON_SCHEMA_COMMAND = "json-schema";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -100,6 +104,8 @@ if (command === CHECK_COMMAND) {
     exitWithUsage(USAGE_ERROR_EXIT_CODE);
   }
   await checkChanges(shippedPath, schemaPath);
+} else if (command === JSON_SCHEMA_COMMAND) {
+  console.log(JSON.stringify(createJsonSchema(), null, 2));
 } else if (command) {
   await compileToFolder(command, values.out);
 } else {

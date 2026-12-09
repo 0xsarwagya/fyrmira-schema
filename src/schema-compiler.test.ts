@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { GeneratedFile } from "./index.ts";
 import { compileSchema, findSchemaChanges, formatDeviceName } from "./index.ts";
+import { createJsonSchema } from "./json-schema.ts";
 
 const THERMO_SCHEMA = `battery: { type: u8, unit: "%", access: [read, notify] }
 temp: { type: i16, scale: 0.01, unit: "°C", access: [notify] }
@@ -422,4 +424,11 @@ test("a unit named after an object property names the value after its key", () =
     readSensorFile("c", source),
     /^int sensor_level_notify\(uint8_t level\);$/mu
   );
+});
+
+test("the published JSON Schema is the one the compiler generates", () => {
+  const publishedJsonSchema = JSON.parse(
+    readFileSync(new URL("../fyrmira.schema.json", import.meta.url), "utf8")
+  );
+  assert.deepEqual(publishedJsonSchema, createJsonSchema());
 });

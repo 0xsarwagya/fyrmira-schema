@@ -32,25 +32,25 @@ interface ReaderContext {
   report: ReportProblem;
 }
 
-const ACCESS_VALUES: readonly Access[] = [
+export const ACCESS_VALUES: readonly Access[] = [
   "read",
   "write",
   "write_without_response",
   "notify",
   "indicate",
 ];
-const SECURITY_VALUES: readonly Security[] = [
+export const SECURITY_VALUES: readonly Security[] = [
   "none",
   "encrypted",
   "authenticated",
 ];
-const NAME_PATTERN = /^[a-z][a-z0-9_]*$/u;
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-const MAX_ENUM_VALUES = 256;
+export const NAME_PATTERN = /^[a-z][a-z0-9_]*$/u;
+export const UUID_PATTERN =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/u;
+export const MAX_ENUM_VALUES = 256;
 const SHARED_FIELDS = ["type", "access", "security", "uuid"];
 
-const FIELDS_BY_KIND: Record<Kind, string[]> = {
+export const FIELDS_BY_KIND: Record<Kind, string[]> = {
   number: [...SHARED_FIELDS, "unit", "scale", "min", "max"],
   bool: SHARED_FIELDS,
   text: [...SHARED_FIELDS, "max"],
@@ -93,7 +93,7 @@ export function reportUnknownFields(
 
 export function readUuid(name: string, value: unknown, report: ReportProblem) {
   const uuid = String(value).toLowerCase();
-  if (!UUID_PATTERN.test(uuid)) {
+  if (!UUID_PATTERN.test(String(value))) {
     report(
       `${name} has uuid ${JSON.stringify(value)}, which must be a 128-bit UUID in quotes, such as "6e400001-b5a3-f393-e0a9-e50e24dcca9e"`
     );
@@ -137,15 +137,15 @@ function readSecurity(
   return defaultSecurity;
 }
 
-function reportAccessOutside(
+function reportValuesOutside<Value extends string>(
   context: ReaderContext,
-  access: Access[],
-  allowedAccess: readonly Access[],
-  reason: string
+  fieldName: string,
+  values: readonly Value[],
+  allowedValues: AllowedValues<Value>
 ) {
-  if (access.some((item) => !allowedAccess.includes(item))) {
+  if (values.some((item) => !allowedValues.values.includes(item))) {
     context.report(
-      `${context.key} ${reason}, so its access must be ${allowedAccess.join(" or ")}`
+      `${context.key} ${allowedValues.reason}, so its ${fieldName} must be ${allowedValues.values.join(" or ")}`
     );
   }
 }
@@ -362,17 +362,6 @@ function readCustomBase(
 }
 
 function readSecret(context: ReaderContext, base: Base): Characteristic {
-  if (base.security === "none") {
-    context.report(
-      `${context.key} is a secret, so its security must be encrypted or authenticated`
-    );
-  }
-  reportAccessOutside(
-    context,
-    base.access,
-    ["write"],
-    "is a secret and is never read back"
-  );
   return {
     kind: "text",
     ...base,
@@ -381,23 +370,20 @@ function readSecret(context: ReaderContext, base: Base): Characteristic {
   };
 }
 
-function readCommand(context: ReaderContext, base: Base): Characteristic {
-  reportAccessOutside(
-    context,
-    base.access,
-    ["write", "write_without_response"],
-    "is a command"
-  );
-  return { kind: "command", ...base };
+interface AllowedValues<Value extends string> {
+  reason: string;
+  values: readonly Value[];
 }
 
-interface CustomType {
+export interface CustomType {
+  allowedAccess?: AllowedValues<Access>;
+  allowedSecurity?: AllowedValues<Security>;
   defaultSecurity: Security;
   kind: Kind;
   read: (context: ReaderContext, base: Base) => Characteristic;
 }
 
-const CUSTOM_TYPES = new Map<string, CustomType>([
+export const CUSTOM_TYPES = new Map<string, CustomType>([
   ...Object.keys(NUMBER_TYPES).map((typeName): [string, CustomType] => [
     typeName,
     {
@@ -428,8 +414,34 @@ const CUSTOM_TYPES = new Map<string, CustomType>([
       }),
     },
   ],
-  ["secret", { kind: "text", defaultSecurity: "encrypted", read: readSecret }],
-  ["command", { kind: "command", defaultSecurity: "none", read: readCommand }],
+  [
+    "secret",
+    {
+      kind: "text",
+      defaultSecurity: "encrypted",
+      allowedSecurity: {
+        values: ["encrypted", "authenticated"],
+        reason: "is a secret",
+      },
+      allowedAccess: {
+        values: ["write"],
+        reason: "is a secret and is never read back",
+      },
+      read: readSecret,
+    },
+  ],
+  [
+    "command",
+    {
+      kind: "command",
+      defaultSecurity: "none",
+      allowedAccess: {
+        values: ["write", "write_without_response"],
+        reason: "is a command",
+      },
+      read: (_context, base) => ({ kind: "command", ...base }),
+    },
+  ],
   ["enum", { kind: "enum", defaultSecurity: "none", read: readEnum }],
   ["struct", { kind: "struct", defaultSecurity: "none", read: readStruct }],
 ]);
@@ -461,6 +473,22 @@ function readCustomCharacteristic(
     line,
     customType.defaultSecurity
   );
+  if (customType.allowedSecurity) {
+    reportValuesOutside(
+      context,
+      "security",
+      [base.security],
+      customType.allowedSecurity
+    );
+  }
+  if (customType.allowedAccess) {
+    reportValuesOutside(
+      context,
+      "access",
+      base.access,
+      customType.allowedAccess
+    );
+  }
   return customType.read(context, base);
 }
 
@@ -484,12 +512,10 @@ function readStandardCharacteristic(
     report
   );
   const access = readAccess(context);
-  reportAccessOutside(
-    context,
-    access,
-    definition.allowedAccess,
-    `is the SIG's ${definition.title}`
-  );
+  reportValuesOutside(context, "access", access, {
+    values: definition.allowedAccess,
+    reason: `is the SIG's ${definition.title}`,
+  });
   if (access.length > 0 && !access.includes("read")) {
     report(
       `${key} is the SIG's ${definition.title}, which must be readable; add read to its access`

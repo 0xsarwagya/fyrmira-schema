@@ -14,6 +14,11 @@
       // Each test reads best with the pattern it expects beside it, and tests run once
       "includes": ["**/*.test.ts"],
       "linter": { "rules": { "performance": { "useTopLevelRegex": "off" } } }
+    },
+    {
+      // JSON Schema's own if, then and else keywords, never awaited
+      "includes": ["src/json-schema.ts"],
+      "linter": { "rules": { "suspicious": { "noThenProperty": "off" } } }
     }
   ]
 }

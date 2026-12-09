@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../fyrmira.schema.json
 battery: { standard: battery_level, access: [read, notify] }
 temperature: { standard: temperature, access: [read, notify] }
 firmware_revision: { standard: firmware_revision, max: 16, access: [read] }

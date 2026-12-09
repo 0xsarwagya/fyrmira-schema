@@ -1,6 +1,6 @@
 {
   "name": "@fyrmira/schema-compiler",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Compiles one Bluetooth device schema into a firmware C header, a typed TypeScript client and the docs.",
   "keywords": [
     "bluetooth",
@@ -29,10 +29,12 @@
     "fyrmira-schema": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "fyrmira.schema.json"
   ],
   "scripts": {
     "build": "tsc",
+    "json-schema": "node src/cli.ts json-schema > fyrmira.schema.json && biome format --write fyrmira.schema.json",
     "lint": "ultracite check",
     "lint:fix": "ultracite fix",
     "prepare": "tsc",

@@ -36,8 +36,12 @@ export interface ParsedSchema {
   warnings: SchemaProblem[];
 }
 
-const FIRMWARE_UPDATE_KEY = "dfu";
-const SERVICE_KEY = "service";
+export const FIRMWARE_UPDATE_KEY = "dfu";
+export const SERVICE_KEY = "service";
+export const SUPPORTED_FIRMWARE_UPDATE: FirmwareUpdate = {
+  transport: "mcumgr",
+  bootloader: "mcuboot",
+};
 const EXAMPLE_LINE = 'battery: { type: u8, unit: "%", access: [read, notify] }';
 
 const YAML_ERROR_MESSAGES: Partial<Record<ErrorCode, string>> = {
@@ -55,17 +59,18 @@ function readFirmwareUpdate(
     ["transport", "bootloader"],
     report
   );
-  if (fields.transport !== "mcumgr") {
+  const { transport, bootloader } = SUPPORTED_FIRMWARE_UPDATE;
+  if (fields.transport !== transport) {
     report(
-      `${FIRMWARE_UPDATE_KEY} needs transport: mcumgr, the transport the compiler supports`
+      `${FIRMWARE_UPDATE_KEY} needs transport: ${transport}, the transport the compiler supports`
     );
   }
-  if (fields.bootloader !== "mcuboot") {
+  if (fields.bootloader !== bootloader) {
     report(
-      `${FIRMWARE_UPDATE_KEY} needs bootloader: mcuboot, the bootloader the compiler supports`
+      `${FIRMWARE_UPDATE_KEY} needs bootloader: ${bootloader}, the bootloader the compiler supports`
     );
   }
-  return { transport: "mcumgr", bootloader: "mcuboot" };
+  return { transport, bootloader };
 }
 
 function readServiceUuid(fields: Fields, report: ReportProblem) {
