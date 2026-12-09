@@ -1,0 +1,11 @@
+battery: { standard: battery_level, access: [read, notify] }
+temperature: { standard: temperature, access: [read, notify] }
+firmware_revision: { standard: firmware_revision, max: 16, access: [read] }
+motion: { type: struct, fields: { x: i16, y: i16, z: i16 }, scale: 0.001, unit: "g", access: [notify] }
+mode: { type: enum, values: [off, eco, boost], access: [read, write] }
+interval: { type: u16, unit: "ms", min: 100, access: [read, write] }
+wifi_ssid: { type: string, max: 32, access: [write] }
+wifi_key: { type: secret, max: 64, access: [write] }
+alarm: { type: bool, access: [indicate], security: authenticated }
+factory_reset: { type: command, access: [write] }
+dfu: { transport: mcumgr, bootloader: mcuboot }

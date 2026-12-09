@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      # npm ci runs prepare, which type-checks and builds dist
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Generated files compile
+        run: |
+          node dist/cli.js examples/thermo.yaml --out gen
+          printf '#include "thermo.h"\n' > gen/header_check.c
+          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only gen/header_check.c
+          npx tsc --ignoreConfig --strict --noEmit --target es2022 --lib es2022,dom gen/thermo.ts

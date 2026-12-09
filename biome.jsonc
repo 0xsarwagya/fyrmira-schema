@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "extends": ["ultracite/biome/core"],
+  // Schema examples keep the compiler's one-line flow style
+  "yaml": { "formatter": { "enabled": false } },
+  "linter": {
+    "rules": {
+      // Hex constants such as 0x2a19 are identifiers people search for, not quantities
+      "style": { "useNumericSeparators": "off" }
+    }
+  },
+  "overrides": [
+    {
+      // Each test reads best with the pattern it expects beside it, and tests run once
+      "includes": ["**/*.test.ts"],
+      "linter": { "rules": { "performance": { "useTopLevelRegex": "off" } } }
+    }
+  ]
+}

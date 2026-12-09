@@ -1,123 +1,178 @@
-import { toPascalCase } from './names.ts'
+import { toPascalCase } from "./names.ts";
+import type {
+  Characteristic,
+  DeviceSchema,
+  Service,
+  StructCharacteristic,
+} from "./value-types.ts";
 import {
-  type Characteristic,
   convertToUnit,
   describeScaledNumber,
   describeType,
-  type DeviceSchema,
   findFieldByteLength,
   findRangeInUnit,
   findStructByteLength,
   formatShortUuid,
   NUMBER_TYPES,
-  type Service,
   SMP_CHARACTERISTIC_UUID,
   SMP_SERVICE_UUID,
-  type StructCharacteristic,
-} from './value-types.ts'
+} from "./value-types.ts";
 
-const EXAMPLE_RAW_VALUE = 1234
+const EXAMPLE_RAW_VALUE = 1234;
 
 const SECURITY_NOTES = {
-  encrypted: '- **encrypted**: the phone must pair with the device before it can use the characteristic.',
-  authenticated: '- **authenticated**: pairing must also be protected from interception, with a passkey or numeric comparison.',
-}
+  encrypted:
+    "- **encrypted**: the phone must pair with the device before it can use the characteristic.",
+  authenticated:
+    "- **authenticated**: pairing must also be protected from interception, with a passkey or numeric comparison.",
+};
 
 function formatRange(characteristic: Characteristic) {
-  if (characteristic.kind !== 'number') return ''
-  const { minimum, maximum } = findRangeInUnit(characteristic)
-  return [`${minimum} to ${maximum}`, characteristic.unit].filter(Boolean).join(' ')
+  if (characteristic.kind !== "number") {
+    return "";
+  }
+  const { minimum, maximum } = findRangeInUnit(characteristic);
+  return [`${minimum} to ${maximum}`, characteristic.unit]
+    .filter(Boolean)
+    .join(" ");
 }
 
 function formatRow(characteristic: Characteristic, hasSecurityColumn: boolean) {
-  const { key, standard, access, security, uuid } = characteristic
+  const { key, standard, access, security, uuid } = characteristic;
   const cells = [
-    `\`${key}\`${standard ? ` (${standard.title})` : ''}`,
+    `\`${key}\`${standard ? ` (${standard.title})` : ""}`,
     describeType(characteristic),
-    access.join(', '),
+    access.join(", "),
     formatRange(characteristic),
     ...(hasSecurityColumn ? [security] : []),
     `\`${standard ? formatShortUuid(standard.shortUuid) : uuid}\``,
-  ]
-  return `| ${cells.join(' | ')} |`
+  ];
+  return `| ${cells.join(" | ")} |`;
 }
 
-function describeService(service: Service, characteristics: Characteristic[], hasSecurityColumn: boolean) {
-  const serviceCharacteristics = characteristics.filter((characteristic) => characteristic.serviceName === service.name)
-  const shortUuid = service.shortUuid === undefined ? '' : ` (${formatShortUuid(service.shortUuid)})`
+function describeService(
+  service: Service,
+  characteristics: Characteristic[],
+  hasSecurityColumn: boolean
+) {
+  const serviceCharacteristics = characteristics.filter(
+    (characteristic) => characteristic.serviceName === service.name
+  );
+  const shortUuid =
+    service.shortUuid === undefined
+      ? ""
+      : ` (${formatShortUuid(service.shortUuid)})`;
   return [
     `## ${service.title} service${shortUuid}`,
-    '',
+    "",
     `UUID \`${service.uuid}\``,
-    '',
-    `| Characteristic | Type | Access | Range |${hasSecurityColumn ? ' Security |' : ''} UUID |`,
-    `| --- | --- | --- | --- |${hasSecurityColumn ? ' --- |' : ''} --- |`,
-    ...serviceCharacteristics.map((characteristic) => formatRow(characteristic, hasSecurityColumn)),
-    '',
-  ]
+    "",
+    `| Characteristic | Type | Access | Range |${hasSecurityColumn ? " Security |" : ""} UUID |`,
+    `| --- | --- | --- | --- |${hasSecurityColumn ? " --- |" : ""} --- |`,
+    ...serviceCharacteristics.map((characteristic) =>
+      formatRow(characteristic, hasSecurityColumn)
+    ),
+    "",
+  ];
 }
 
 function describeStruct(characteristic: StructCharacteristic) {
-  let offset = 0
+  let offset = 0;
   const rows = characteristic.fields.map((field) => {
-    const row = `| \`${field.name}\` | ${offset} | ${field.kind === 'bool' ? 'bool' : describeScaledNumber(field)} |`
-    offset += findFieldByteLength(field)
-    return row
-  })
+    const row = `| \`${field.name}\` | ${offset} | ${field.kind === "bool" ? "bool" : describeScaledNumber(field)} |`;
+    offset += findFieldByteLength(field);
+    return row;
+  });
   return [
     `### \`${characteristic.key}\`, ${findStructByteLength(characteristic.fields)} bytes`,
-    '',
-    '| Field | Offset | Type |',
-    '| --- | --- | --- |',
+    "",
+    "| Field | Offset | Type |",
+    "| --- | --- | --- |",
     ...rows,
-    '',
-  ]
+    "",
+  ];
 }
 
 function describeWireFormat(characteristics: Characteristic[]) {
-  const hasKind = (kind: Characteristic['kind']) => characteristics.some((characteristic) => characteristic.kind === kind)
+  const hasKind = (kind: Characteristic["kind"]) =>
+    characteristics.some((characteristic) => characteristic.kind === kind);
   const scaledExample = characteristics.find(
-    (characteristic) => characteristic.kind === 'number' && characteristic.scale !== 1 && NUMBER_TYPES[characteristic.type].isInteger,
-  )
+    (characteristic) =>
+      characteristic.kind === "number" &&
+      characteristic.scale !== 1 &&
+      NUMBER_TYPES[characteristic.type].isInteger
+  );
   const scaledLine =
-    scaledExample?.kind === 'number' &&
-    `- A scaled value travels as a whole number: \`${scaledExample.key}\` sends ${EXAMPLE_RAW_VALUE} for ${[convertToUnit(EXAMPLE_RAW_VALUE, scaledExample.scale), scaledExample.unit].filter(Boolean).join(' ')}.`
+    scaledExample?.kind === "number" &&
+    `- A scaled value travels as a whole number: \`${scaledExample.key}\` sends ${EXAMPLE_RAW_VALUE} for ${[convertToUnit(EXAMPLE_RAW_VALUE, scaledExample.scale), scaledExample.unit].filter(Boolean).join(" ")}.`;
   return [
-    (hasKind('number') || hasKind('struct')) && '- Numbers are little-endian.',
+    (hasKind("number") || hasKind("struct")) && "- Numbers are little-endian.",
     scaledLine,
-    hasKind('bool') && '- A bool is one byte, 0 or 1.',
-    hasKind('text') && '- Strings and secrets are UTF-8, with no terminator.',
-    hasKind('enum') && '- An enum is one byte: the position of its value in the list, from 0.',
-    hasKind('struct') && '- A struct’s fields follow each other in order, with no padding.',
-    hasKind('command') && '- A command is a write of one byte, 0x01.',
-  ].filter((line) => typeof line === 'string')
+    hasKind("bool") && "- A bool is one byte, 0 or 1.",
+    hasKind("text") && "- Strings and secrets are UTF-8, with no terminator.",
+    hasKind("enum") &&
+      "- An enum is one byte: the position of its value in the list, from 0.",
+    hasKind("struct") &&
+      "- A struct’s fields follow each other in order, with no padding.",
+    hasKind("command") && "- A command is a write of one byte, 0x01.",
+  ].filter((line) => typeof line === "string");
 }
 
-export function generateMarkdownDocs(schema: DeviceSchema, schemaFileName: string) {
-  const { deviceName, services, characteristics, firmwareUpdate } = schema
-  const securityLevels = [...new Set(characteristics.map((characteristic) => characteristic.security))].filter((security) => security !== 'none')
-  const structs = characteristics.filter((characteristic) => characteristic.kind === 'struct')
-  const enums = characteristics.filter((characteristic) => characteristic.kind === 'enum')
-  const wireFormat = describeWireFormat(characteristics)
+export function generateMarkdownDocs(
+  schema: DeviceSchema,
+  schemaFileName: string
+) {
+  const { deviceName, services, characteristics, firmwareUpdate } = schema;
+  const securityLevels = [
+    ...new Set(
+      characteristics.map((characteristic) => characteristic.security)
+    ),
+  ].filter((security) => security !== "none");
+  const structs = characteristics.filter(
+    (characteristic) => characteristic.kind === "struct"
+  );
+  const enums = characteristics.filter(
+    (characteristic) => characteristic.kind === "enum"
+  );
+  const wireFormat = describeWireFormat(characteristics);
   return [
     `# ${toPascalCase(deviceName)} Bluetooth interface`,
-    '',
+    "",
     `Generated by the Fyrmira schema compiler from \`${schemaFileName}\`. Change the schema and regenerate; don’t edit this file.`,
-    '',
-    ...services.flatMap((service) => describeService(service, characteristics, securityLevels.length > 0)),
-    ...(structs.length > 0 ? ['## Structs', '', ...structs.flatMap(describeStruct)] : []),
-    ...(enums.length > 0
-      ? ['## Enums', '', ...enums.map((characteristic) => `- \`${characteristic.key}\`: ${characteristic.values.map((value, index) => `${index} ${value}`).join(', ')}`), '']
+    "",
+    ...services.flatMap((service) =>
+      describeService(service, characteristics, securityLevels.length > 0)
+    ),
+    ...(structs.length > 0
+      ? ["## Structs", "", ...structs.flatMap(describeStruct)]
       : []),
-    ...(wireFormat.length > 0 ? ['## On the wire', '', ...wireFormat, ''] : []),
-    ...(securityLevels.length > 0 ? ['## Security', '', ...securityLevels.map((security) => SECURITY_NOTES[security]), ''] : []),
-    ...(firmwareUpdate
+    ...(enums.length > 0
       ? [
-          '## Firmware updates',
-          '',
-          `Updates use mcumgr’s SMP protocol over Bluetooth, with the MCUboot bootloader: SMP service \`${SMP_SERVICE_UUID}\`, characteristic \`${SMP_CHARACTERISTIC_UUID}\`.`,
-          '',
+          "## Enums",
+          "",
+          ...enums.map(
+            (characteristic) =>
+              `- \`${characteristic.key}\`: ${characteristic.values.map((value, index) => `${index} ${value}`).join(", ")}`
+          ),
+          "",
         ]
       : []),
-  ].join('\n')
+    ...(wireFormat.length > 0 ? ["## On the wire", "", ...wireFormat, ""] : []),
+    ...(securityLevels.length > 0
+      ? [
+          "## Security",
+          "",
+          ...securityLevels.map((security) => SECURITY_NOTES[security]),
+          "",
+        ]
+      : []),
+    ...(firmwareUpdate
+      ? [
+          "## Firmware updates",
+          "",
+          `Updates use mcumgr’s SMP protocol over Bluetooth, with the MCUboot bootloader: SMP service \`${SMP_SERVICE_UUID}\`, characteristic \`${SMP_CHARACTERISTIC_UUID}\`.`,
+          "",
+        ]
+      : []),
+  ].join("\n");
 }

@@ -29,17 +29,17 @@ dfu: { transport: mcumgr, bootloader: mcuboot }
 
 The device takes its name from the file: `thermo.yaml` generates `thermo.h`, `thermo.ts` and `thermo.md`.
 
-| Field | Meaning |
-| --- | --- |
-| `type` | `bool`, `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `f32`, `string`, `secret`, `enum`, `struct` or `command`. Required, unless `standard` is set. |
-| `access` | Any of `read`, `write`, `write_without_response`, `notify` and `indicate`. Required. A `secret` is never read back, so it takes `[write]` only. A `command` carries no value, so it takes `write` or `write_without_response`. |
-| `security` | `none`, `encrypted` (the phone must pair first) or `authenticated` (pairing must also resist interception). A `secret` defaults to `encrypted` and can't be `none`; everything else defaults to `none`. |
-| `unit` | For numbers: the unit, such as `"°C"`. It also names the value in the generated code. |
-| `scale` | For numbers: the size of one raw step, such as `0.01`. The firmware sends whole numbers and the client converts them. |
-| `min`, `max` | For numbers: the allowed range, in the unit. For `string` and `secret`: `max` is the length in bytes, from 1 to 512, and is required. |
-| `values` | For `enum`: the names of its values, in order. It travels as one byte, the position in the list. |
-| `fields` | For `struct`: its fields in order, each `bool` or a number type. A field written as a bare type, such as `x: i16`, shares the struct's `scale` and `unit`; a field in braces, such as `gain: { type: f32, unit: "dB" }`, sets its own. |
-| `uuid` | A 128-bit UUID of your own, in quotes, for a characteristic that must keep an existing one. |
+| Field        | Meaning                                                                                                                                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`       | `bool`, `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `f32`, `string`, `secret`, `enum`, `struct` or `command`. Required, unless `standard` is set.                                                                                          |
+| `access`     | Any of `read`, `write`, `write_without_response`, `notify` and `indicate`. Required. A `secret` is never read back, so it takes `[write]` only. A `command` carries no value, so it takes `write` or `write_without_response`.         |
+| `security`   | `none`, `encrypted` (the phone must pair first) or `authenticated` (pairing must also resist interception). A `secret` defaults to `encrypted` and can't be `none`; everything else defaults to `none`.                                |
+| `unit`       | For numbers: the unit, such as `"°C"`. It also names the value in the generated code.                                                                                                                                                  |
+| `scale`      | For numbers: the size of one raw step, such as `0.01`. The firmware sends whole numbers and the client converts them.                                                                                                                  |
+| `min`, `max` | For numbers: the allowed range, in the unit. For `string` and `secret`: `max` is the length in bytes, from 1 to 512, and is required.                                                                                                  |
+| `values`     | For `enum`: the names of its values, in order. It travels as one byte, the position in the list.                                                                                                                                       |
+| `fields`     | For `struct`: its fields in order, each `bool` or a number type. A field written as a bare type, such as `x: i16`, shares the struct's `scale` and `unit`; a field in braces, such as `gain: { type: f32, unit: "dB" }`, sets its own. |
+| `uuid`       | A 128-bit UUID of your own, in quotes, for a characteristic that must keep an existing one.                                                                                                                                            |
 
 The reserved names:
 
@@ -49,14 +49,14 @@ The reserved names:
 
 ## What it generates
 
-| Access | Firmware header | TypeScript client |
-| --- | --- | --- |
-| `notify` | `int thermo_battery_notify(uint8_t percent);` | `thermo.battery.subscribe((percent) => …)` |
-| `indicate` | `int thermo_alarm_indicate(bool on);` | `thermo.alarm.subscribe((on) => …)` |
-| `read` | `void thermo_mode_set(enum thermo_mode mode);` | `await thermo.mode.read()` |
-| `write` | `void thermo_on_interval_write(uint16_t ms);` | `await thermo.interval.write(500)` |
-| `write_without_response` | the same callback as `write` | `await thermo.stream.writeWithoutResponse(9)` |
-| `command` | `void thermo_on_factory_reset(void);` | `await thermo.factoryReset()` |
+| Access                   | Firmware header                                | TypeScript client                             |
+| ------------------------ | ---------------------------------------------- | --------------------------------------------- |
+| `notify`                 | `int thermo_battery_notify(uint8_t percent);`  | `thermo.battery.subscribe((percent) => …)`    |
+| `indicate`               | `int thermo_alarm_indicate(bool on);`          | `thermo.alarm.subscribe((on) => …)`           |
+| `read`                   | `void thermo_mode_set(enum thermo_mode mode);` | `await thermo.mode.read()`                    |
+| `write`                  | `void thermo_on_interval_write(uint16_t ms);`  | `await thermo.interval.write(500)`            |
+| `write_without_response` | the same callback as `write`                   | `await thermo.stream.writeWithoutResponse(9)` |
+| `command`                | `void thermo_on_factory_reset(void);`          | `await thermo.factoryReset()`                 |
 
 - A struct becomes a packed C struct with a `_Static_assert` on its size, and a TypeScript type with a decoder.
 - An enum becomes a C enum and a TypeScript union; the client reads a position it doesn't know as `undefined`.
@@ -100,11 +100,30 @@ npx fyrmira-schema check shipped/thermo.yaml schema/thermo.yaml
 From code:
 
 ```ts
-import { compileSchema, findSchemaChanges } from '@fyrmira/schema-compiler'
+import { compileSchema, findSchemaChanges } from "@fyrmira/schema-compiler";
 
-const { files, problems, warnings } = compileSchema(source, 'schema/thermo.yaml')
-const { changes } = findSchemaChanges(shippedSource, source, 'schema/thermo.yaml')
+const { files, problems, warnings } = compileSchema(
+  source,
+  "schema/thermo.yaml"
+);
+const { changes } = findSchemaChanges(
+  shippedSource,
+  source,
+  "schema/thermo.yaml"
+);
 ```
+
+## Develop
+
+Node 24 runs the tests straight from the TypeScript source.
+
+```sh
+npm ci
+npm run lint
+npm test
+```
+
+Linting and formatting are [Ultracite](https://www.ultracite.ai/) on Biome; `npm run lint:fix` applies them. CI also compiles the header generated from `examples/thermo.yaml` with `-Wall -Wextra -Werror -pedantic`, and the client with `tsc --strict`.
 
 ## Licence
 
