@@ -97,3 +97,8 @@ export function nameRawValue(characteristic: Characteristic) {
   if (characteristic.kind !== 'number' || characteristic.scale === 1) return nameInUnit
   return `${SCALE_PREFIXES.get(characteristic.scale) ?? 'raw'}_${nameInUnit}`
 }
+
+// A struct member keeps its schema name; its scale and unit go in a comment beside it
+export function nameStructMember(fieldName: string) {
+  return avoidReservedWord(fieldName)
+}

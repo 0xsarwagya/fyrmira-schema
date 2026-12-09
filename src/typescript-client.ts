@@ -1,28 +1,41 @@
-import { formatUuid, nameValueInUnit, toCamelCase, toPascalCase } from './names.ts'
+import { nameValueInUnit, toCamelCase, toPascalCase } from './names.ts'
 import {
+  type Access,
   type Characteristic,
   type DeviceSchema,
+  type EnumCharacteristic,
+  findFieldByteLength,
   findRangeInUnit,
   findScaleDivisor,
+  findStructByteLength,
+  findTypeRangeInUnit,
+  isPushed,
+  isWritable,
   NUMBER_TYPES,
-  type NumberCharacteristic,
+  type ScaledNumber,
   SMP_CHARACTERISTIC_UUID,
   SMP_SERVICE_UUID,
+  type StructCharacteristic,
+  type StructField,
 } from './value-types.ts'
 
 type ValueCharacteristic = Exclude<Characteristic, { kind: 'command' }>
 
-const TYPESCRIPT_TYPES = { number: 'number', bool: 'boolean', text: 'string' }
+// The client's member and the transport's method share one name for each way of writing
+const WRITE_METHODS: { access: Access; methodName: string }[] = [
+  { access: 'write', methodName: 'write' },
+  { access: 'write_without_response', methodName: 'writeWithoutResponse' },
+]
 
 const HELPERS = {
-  numberWrite: [
+  rangeCheck: [
     'function assertInRange(name: string, value: number, minimum: number, maximum: number) {',
     '  if (!(value >= minimum && value <= maximum)) throw new RangeError(`${name} must be from ${minimum} to ${maximum}, got ${value}`)',
     '}',
     '',
-    'function encodeNumber(byteLength: number, setValue: (view: DataView) => void) {',
+    'function encodeBytes(byteLength: number, setValues: (view: DataView) => void) {',
     '  const view = new DataView(new ArrayBuffer(byteLength))',
-    '  setValue(view)',
+    '  setValues(view)',
     '  return new Uint8Array(view.buffer)',
     '}',
     '',
@@ -38,70 +51,189 @@ const HELPERS = {
     '',
   ],
   textRead: ['const textDecoder = new TextDecoder()', ''],
+  enumWrite: [
+    'function encodeEnum<Value extends string>(name: string, values: readonly Value[], value: Value) {',
+    '  const index = values.indexOf(value)',
+    "  if (index < 0) throw new RangeError(`${name} must be one of ${values.join(', ')}, got ${value}`)",
+    '  return Uint8Array.of(index)',
+    '}',
+    '',
+  ],
 }
 
-function formatEndianness(characteristic: NumberCharacteristic) {
-  return NUMBER_TYPES[characteristic.type].byteLength > 1 ? ', true' : ''
+function listWriteMethods(characteristic: Characteristic) {
+  return WRITE_METHODS.filter((method) => characteristic.access.includes(method.access))
 }
 
-function formatDecode(characteristic: ValueCharacteristic) {
-  if (characteristic.kind === 'bool') return 'view.getUint8(0) !== 0'
-  if (characteristic.kind === 'text') return 'textDecoder.decode(view)'
-  const rawValue = `view.get${NUMBER_TYPES[characteristic.type].dataViewType}(0${formatEndianness(characteristic)})`
-  if (characteristic.scale === 1) return rawValue
-  const divisor = findScaleDivisor(characteristic.scale)
-  return divisor ? `${rawValue} / ${divisor}` : `${rawValue} * ${characteristic.scale}`
+function formatTypeName(characteristic: Characteristic, deviceName: string) {
+  return `${toPascalCase(deviceName)}${toPascalCase(characteristic.key)}`
 }
 
-function formatRawNumber(characteristic: NumberCharacteristic, parameterName: string) {
-  const divisor = findScaleDivisor(characteristic.scale)
-  const scaled = characteristic.scale === 1 ? parameterName : divisor ? `${parameterName} * ${divisor}` : `${parameterName} / ${characteristic.scale}`
-  return NUMBER_TYPES[characteristic.type].isInteger ? `Math.round(${scaled})` : scaled
+function formatEnumValuesName(characteristic: EnumCharacteristic, deviceName: string) {
+  return `${deviceName}_${characteristic.key}_values`.toUpperCase()
 }
 
-function formatEncode(characteristic: ValueCharacteristic, parameterName: string) {
-  if (characteristic.kind === 'bool') return `Uint8Array.of(${parameterName} ? 1 : 0)`
-  if (characteristic.kind === 'text') return `encodeText('${characteristic.key}', ${parameterName}, ${characteristic.maxLength})`
-  const { byteLength, dataViewType } = NUMBER_TYPES[characteristic.type]
-  return `encodeNumber(${byteLength}, (view) => view.set${dataViewType}(0, ${formatRawNumber(characteristic, parameterName)}${formatEndianness(characteristic)}))`
+function formatValueType(characteristic: ValueCharacteristic, deviceName: string) {
+  if (characteristic.kind === 'enum' || characteristic.kind === 'struct') return formatTypeName(characteristic, deviceName)
+  return { number: 'number', bool: 'boolean', text: 'string' }[characteristic.kind]
 }
 
-function formatWrite(characteristic: ValueCharacteristic, clientName: string, parameter: string, parameterName: string) {
-  const write = `transport.write(uuids.${clientName}, ${formatEncode(characteristic, parameterName)})`
-  if (characteristic.kind !== 'number') return [`      write: (${parameter}) => ${write},`]
-  const { minimum, maximum } = findRangeInUnit(characteristic)
+function formatEndianness(value: ScaledNumber) {
+  return NUMBER_TYPES[value.type].byteLength > 1 ? ', true' : ''
+}
+
+function formatNumberDecode(value: ScaledNumber, offset: number) {
+  const rawValue = `view.get${NUMBER_TYPES[value.type].dataViewType}(${offset}${formatEndianness(value)})`
+  if (value.scale === 1) return rawValue
+  const divisor = findScaleDivisor(value.scale)
+  return divisor ? `${rawValue} / ${divisor}` : `${rawValue} * ${value.scale}`
+}
+
+function formatRawNumber(value: ScaledNumber, valueInUnit: string) {
+  const divisor = findScaleDivisor(value.scale)
+  const scaled = value.scale === 1 ? valueInUnit : divisor ? `${valueInUnit} * ${divisor}` : `${valueInUnit} / ${value.scale}`
+  return NUMBER_TYPES[value.type].isInteger ? `Math.round(${scaled})` : scaled
+}
+
+function listFieldOffsets(fields: StructField[]) {
+  let offset = 0
+  return fields.map((field) => {
+    const fieldOffset = offset
+    offset += findFieldByteLength(field)
+    return { field, offset: fieldOffset }
+  })
+}
+
+function formatStructDecoderName(characteristic: StructCharacteristic, deviceName: string) {
+  return `decode${formatTypeName(characteristic, deviceName)}`
+}
+
+function declareStructDecoder(characteristic: StructCharacteristic, deviceName: string) {
+  const properties = listFieldOffsets(characteristic.fields).map(({ field, offset }) => {
+    const decode = field.kind === 'bool' ? `view.getUint8(${offset}) !== 0` : formatNumberDecode(field, offset)
+    return `    ${toCamelCase(field.name)}: ${decode},`
+  })
   return [
-    `      write: (${parameter}) => {`,
-    `        assertInRange('${characteristic.key}', ${parameterName}, ${minimum}, ${maximum})`,
-    `        return ${write}`,
-    '      },',
+    `function ${formatStructDecoderName(characteristic, deviceName)}(view: DataView): ${formatTypeName(characteristic, deviceName)} {`,
+    '  return {',
+    ...properties,
+    '  }',
+    '}',
+    '',
   ]
 }
 
-function formatMember(characteristic: Characteristic) {
+function formatDecode(characteristic: ValueCharacteristic, deviceName: string) {
+  if (characteristic.kind === 'bool') return 'view.getUint8(0) !== 0'
+  if (characteristic.kind === 'text') return 'textDecoder.decode(view)'
+  if (characteristic.kind === 'struct') return `${formatStructDecoderName(characteristic, deviceName)}(view)`
+  if (characteristic.kind === 'enum') {
+    return `${formatEnumValuesName(characteristic, deviceName)}[view.getUint8(0)] as ${formatTypeName(characteristic, deviceName)} | undefined`
+  }
+  return formatNumberDecode(characteristic, 0)
+}
+
+function formatStructEncode(characteristic: StructCharacteristic, parameterName: string) {
+  const setters = listFieldOffsets(characteristic.fields).map(({ field, offset }) => {
+    const fieldValue = `${parameterName}.${toCamelCase(field.name)}`
+    if (field.kind === 'bool') return `view.setUint8(${offset}, ${fieldValue} ? 1 : 0)`
+    return `view.set${NUMBER_TYPES[field.type].dataViewType}(${offset}, ${formatRawNumber(field, fieldValue)}${formatEndianness(field)})`
+  })
+  return `encodeBytes(${findStructByteLength(characteristic.fields)}, (view) => { ${setters.join('; ')} })`
+}
+
+function formatEncode(characteristic: ValueCharacteristic, parameterName: string, deviceName: string) {
+  if (characteristic.kind === 'bool') return `Uint8Array.of(${parameterName} ? 1 : 0)`
+  if (characteristic.kind === 'text') return `encodeText('${characteristic.key}', ${parameterName}, ${characteristic.maxLength})`
+  if (characteristic.kind === 'enum') return `encodeEnum('${characteristic.key}', ${formatEnumValuesName(characteristic, deviceName)}, ${parameterName})`
+  if (characteristic.kind === 'struct') return formatStructEncode(characteristic, parameterName)
+  const { byteLength, dataViewType } = NUMBER_TYPES[characteristic.type]
+  return `encodeBytes(${byteLength}, (view) => view.set${dataViewType}(0, ${formatRawNumber(characteristic, parameterName)}${formatEndianness(characteristic)}))`
+}
+
+function listRangeChecks(characteristic: ValueCharacteristic, parameterName: string) {
+  if (characteristic.kind === 'number') {
+    const { minimum, maximum } = findRangeInUnit(characteristic)
+    return [`assertInRange('${characteristic.key}', ${parameterName}, ${minimum}, ${maximum})`]
+  }
+  if (characteristic.kind !== 'struct') return []
+  return characteristic.fields.flatMap((field) => {
+    if (field.kind === 'bool') return []
+    const { minimum, maximum } = findTypeRangeInUnit(field)
+    return [`assertInRange('${characteristic.key}.${field.name}', ${parameterName}.${toCamelCase(field.name)}, ${minimum}, ${maximum})`]
+  })
+}
+
+function formatWrite(characteristic: ValueCharacteristic, methodName: string, parameter: string, parameterName: string, deviceName: string) {
+  const write = `transport.${methodName}(uuids.${toCamelCase(characteristic.key)}, ${formatEncode(characteristic, parameterName, deviceName)})`
+  const rangeChecks = listRangeChecks(characteristic, parameterName)
+  if (rangeChecks.length === 0) return [`      ${methodName}: (${parameter}) => ${write},`]
+  return [`      ${methodName}: (${parameter}) => {`, ...rangeChecks.map((check) => `        ${check}`), `        return ${write}`, '      },']
+}
+
+function formatMember(characteristic: Characteristic, deviceName: string) {
   const clientName = toCamelCase(characteristic.key)
-  if (characteristic.kind === 'command') return [`    ${clientName}: () => transport.write(uuids.${clientName}, Uint8Array.of(1)),`]
+  if (characteristic.kind === 'command') {
+    const [method] = listWriteMethods(characteristic)
+    return [`    ${clientName}: () => transport.${method.methodName}(uuids.${clientName}, Uint8Array.of(1)),`]
+  }
   const parameterName = toCamelCase(nameValueInUnit(characteristic))
-  const parameter = `${parameterName}: ${TYPESCRIPT_TYPES[characteristic.kind]}`
-  const decode = formatDecode(characteristic)
-  const { access } = characteristic
+  const valueType = formatValueType(characteristic, deviceName)
+  const decodedType = characteristic.kind === 'enum' ? `${valueType} | undefined` : valueType
+  const decode = formatDecode(characteristic, deviceName)
   return [
     `    ${clientName}: {`,
-    ...(access.includes('read') ? [`      read: () => transport.read(uuids.${clientName}).then((view) => ${decode}),`] : []),
-    ...(access.includes('notify') ? [`      subscribe: (listener: (${parameter}) => void) => transport.subscribe(uuids.${clientName}, (view) => listener(${decode})),`] : []),
-    ...(access.includes('write') ? formatWrite(characteristic, clientName, parameter, parameterName) : []),
+    ...(characteristic.access.includes('read') ? [`      read: () => transport.read(uuids.${clientName}).then((view) => ${decode}),`] : []),
+    ...(isPushed(characteristic)
+      ? [`      subscribe: (listener: (${parameterName}: ${decodedType}) => void) => transport.subscribe(uuids.${clientName}, (view) => listener(${decode})),`]
+      : []),
+    ...listWriteMethods(characteristic).flatMap((method) => formatWrite(characteristic, method.methodName, `${parameterName}: ${valueType}`, parameterName, deviceName)),
     '    },',
   ]
 }
 
+function declareValueType(characteristic: Characteristic, deviceName: string) {
+  const typeName = formatTypeName(characteristic, deviceName)
+  if (characteristic.kind === 'enum') {
+    const valuesName = formatEnumValuesName(characteristic, deviceName)
+    return [
+      `export const ${valuesName} = [${characteristic.values.map((value) => `'${value}'`).join(', ')}] as const`,
+      '',
+      `export type ${typeName} = (typeof ${valuesName})[number]`,
+      '',
+    ]
+  }
+  if (characteristic.kind !== 'struct') return []
+  const properties = characteristic.fields.map((field) => `${toCamelCase(field.name)}: ${field.kind === 'bool' ? 'boolean' : 'number'}`)
+  return [`export type ${typeName} = { ${properties.join('; ')} }`, '', ...declareStructDecoder(characteristic, deviceName)]
+}
+
 function selectHelpers(characteristics: Characteristic[]) {
-  const isWritten = (kind: Characteristic['kind']) => characteristics.some((characteristic) => characteristic.kind === kind && characteristic.access.includes('write'))
-  const isTextRead = characteristics.some((characteristic) => characteristic.kind === 'text' && characteristic.access.some((access) => access !== 'write'))
-  return [...(isWritten('number') ? HELPERS.numberWrite : []), ...(isWritten('text') ? HELPERS.textWrite : []), ...(isTextRead ? HELPERS.textRead : [])]
+  const isWritten = (kinds: Characteristic['kind'][]) => characteristics.some((characteristic) => kinds.includes(characteristic.kind) && isWritable(characteristic))
+  const isTextRead = characteristics.some((characteristic) => characteristic.kind === 'text' && (characteristic.access.includes('read') || isPushed(characteristic)))
+  return [
+    ...(isWritten(['number', 'struct']) ? HELPERS.rangeCheck : []),
+    ...(isWritten(['text']) ? HELPERS.textWrite : []),
+    ...(isTextRead ? HELPERS.textRead : []),
+    ...(isWritten(['enum']) ? HELPERS.enumWrite : []),
+  ]
+}
+
+function declareTransport(characteristics: Characteristic[], typeName: string) {
+  const hasWriteWithoutResponse = characteristics.some((characteristic) => characteristic.access.includes('write_without_response'))
+  return [
+    `export interface ${typeName}Transport {`,
+    '  read(characteristicUuid: string): Promise<DataView>',
+    '  write(characteristicUuid: string, value: Uint8Array): Promise<void>',
+    ...(hasWriteWithoutResponse ? ['  writeWithoutResponse(characteristicUuid: string, value: Uint8Array): Promise<void>'] : []),
+    '  subscribe(characteristicUuid: string, listener: (value: DataView) => void): Promise<() => void>',
+    '}',
+    '',
+  ]
 }
 
 export function generateTypeScriptClient(schema: DeviceSchema, schemaFileName: string) {
-  const { deviceName, characteristics, firmwareUpdate } = schema
+  const { deviceName, services, characteristics, firmwareUpdate } = schema
   const typeName = toPascalCase(deviceName)
   const constantPrefix = deviceName.toUpperCase()
   const firmwareUpdateLines = firmwareUpdate
@@ -118,24 +250,22 @@ export function generateTypeScriptClient(schema: DeviceSchema, schemaFileName: s
   return [
     `// Generated by the Fyrmira schema compiler from ${schemaFileName}. Change the schema and regenerate; don't edit this file.`,
     '',
-    `export interface ${typeName}Transport {`,
-    '  read(characteristicUuid: string): Promise<DataView>',
-    '  write(characteristicUuid: string, value: Uint8Array): Promise<void>',
-    '  subscribe(characteristicUuid: string, listener: (value: DataView) => void): Promise<() => void>',
-    '}',
-    '',
-    `export const ${constantPrefix}_SERVICE_UUID = '${formatUuid(deviceName)}'`,
+    ...declareTransport(characteristics, typeName),
+    `export const ${constantPrefix}_SERVICE_UUIDS = {`,
+    ...services.map((service) => `  ${toCamelCase(service.name)}: '${service.uuid}',`),
+    '} as const',
     '',
     `export const ${constantPrefix}_CHARACTERISTIC_UUIDS = {`,
-    ...characteristics.map((characteristic) => `  ${toCamelCase(characteristic.key)}: '${formatUuid(`${deviceName}.${characteristic.key}`)}',`),
+    ...characteristics.map((characteristic) => `  ${toCamelCase(characteristic.key)}: '${characteristic.uuid}',`),
     '} as const',
     '',
     ...firmwareUpdateLines,
+    ...characteristics.flatMap((characteristic) => declareValueType(characteristic, deviceName)),
     ...selectHelpers(characteristics),
     `export function create${typeName}(transport: ${typeName}Transport) {`,
     `  const uuids = ${constantPrefix}_CHARACTERISTIC_UUIDS`,
     '  return {',
-    ...characteristics.flatMap(formatMember),
+    ...characteristics.flatMap((characteristic) => formatMember(characteristic, deviceName)),
     '  }',
     '}',
     '',

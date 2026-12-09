@@ -1,4 +1,6 @@
-export type Access = 'read' | 'write' | 'notify'
+export type Access = 'read' | 'write' | 'write_without_response' | 'notify' | 'indicate'
+
+export type Security = 'none' | 'encrypted' | 'authenticated'
 
 export type NumberTypeName = 'u8' | 'u16' | 'u32' | 'i8' | 'i16' | 'i32' | 'f32'
 
@@ -23,16 +25,21 @@ export const NUMBER_TYPES: Record<NumberTypeName, NumberType> = {
   f32: { cType: 'float', byteLength: 4, dataViewType: 'Float32', minimum: -FLOAT32_MAXIMUM, maximum: FLOAT32_MAXIMUM, isInteger: false },
 }
 
-type BaseCharacteristic = { key: string; access: Access[]; line: number }
+export type StandardDescription = { title: string; shortUuid: number }
 
-export type NumberCharacteristic = BaseCharacteristic & {
-  kind: 'number'
-  type: NumberTypeName
-  unit?: string
-  scale: number
-  minimum?: number
-  maximum?: number
+type BaseCharacteristic = {
+  key: string
+  access: Access[]
+  security: Security
+  uuid: string
+  serviceName: string
+  standard?: StandardDescription
+  line: number
 }
+
+export type ScaledNumber = { type: NumberTypeName; scale: number; unit?: string }
+
+export type NumberCharacteristic = BaseCharacteristic & ScaledNumber & { kind: 'number'; minimum?: number; maximum?: number }
 
 export type BoolCharacteristic = BaseCharacteristic & { kind: 'bool' }
 
@@ -40,16 +47,49 @@ export type TextCharacteristic = BaseCharacteristic & { kind: 'text'; isSecret: 
 
 export type CommandCharacteristic = BaseCharacteristic & { kind: 'command' }
 
-export type Characteristic = NumberCharacteristic | BoolCharacteristic | TextCharacteristic | CommandCharacteristic
+export type EnumCharacteristic = BaseCharacteristic & { kind: 'enum'; values: string[] }
+
+export type StructField = { name: string } & (({ kind: 'number' } & ScaledNumber) | { kind: 'bool' })
+
+export type StructCharacteristic = BaseCharacteristic & { kind: 'struct'; fields: StructField[] }
+
+export type Characteristic =
+  | NumberCharacteristic
+  | BoolCharacteristic
+  | TextCharacteristic
+  | CommandCharacteristic
+  | EnumCharacteristic
+  | StructCharacteristic
+
+export type Service = { name: string; title: string; uuid: string; shortUuid?: number }
 
 export type FirmwareUpdate = { transport: 'mcumgr'; bootloader: 'mcuboot' }
 
-export type DeviceSchema = { deviceName: string; characteristics: Characteristic[]; firmwareUpdate?: FirmwareUpdate }
+export type DeviceSchema = {
+  deviceName: string
+  services: Service[]
+  characteristics: Characteristic[]
+  firmwareUpdate?: FirmwareUpdate
+}
 
 export const SMP_SERVICE_UUID = '8d53dc1d-1db7-4cd3-868b-8a527460aa84'
 export const SMP_CHARACTERISTIC_UUID = 'da2e7828-fbce-4e01-ae9e-261174997c48'
 
 export const MAX_ATTRIBUTE_LENGTH = 512
+
+// ATT's default MTU of 23 bytes leaves 20 for a notification until the app negotiates more
+export const DEFAULT_NOTIFICATION_LENGTH = 20
+
+const BOOL_BYTE_LENGTH = 1
+const ENUM_BYTE_LENGTH = 1
+
+export function isWritable(characteristic: Characteristic) {
+  return characteristic.access.includes('write') || characteristic.access.includes('write_without_response')
+}
+
+export function isPushed(characteristic: Characteristic) {
+  return characteristic.access.includes('notify') || characteristic.access.includes('indicate')
+}
 
 // Whole-number divisors print exactly (21.34), where multiplying by 0.01 can print 21.340000000000003
 export function findScaleDivisor(scale: number) {
@@ -62,25 +102,51 @@ export function convertToUnit(rawValue: number, scale: number) {
   return divisor ? rawValue / divisor : rawValue * scale
 }
 
-export function convertToRaw(valueInUnit: number, characteristic: NumberCharacteristic) {
-  const divisor = findScaleDivisor(characteristic.scale)
-  const rawValue = divisor ? valueInUnit * divisor : valueInUnit / characteristic.scale
-  return NUMBER_TYPES[characteristic.type].isInteger ? Math.round(rawValue) : rawValue
+export function convertToRaw(valueInUnit: number, value: ScaledNumber) {
+  const divisor = findScaleDivisor(value.scale)
+  const rawValue = divisor ? valueInUnit * divisor : valueInUnit / value.scale
+  return NUMBER_TYPES[value.type].isInteger ? Math.round(rawValue) : rawValue
+}
+
+export function findTypeRangeInUnit(value: ScaledNumber) {
+  const numberType = NUMBER_TYPES[value.type]
+  return { minimum: convertToUnit(numberType.minimum, value.scale), maximum: convertToUnit(numberType.maximum, value.scale) }
 }
 
 export function findRangeInUnit(characteristic: NumberCharacteristic) {
-  const numberType = NUMBER_TYPES[characteristic.type]
-  return {
-    minimum: characteristic.minimum ?? convertToUnit(numberType.minimum, characteristic.scale),
-    maximum: characteristic.maximum ?? convertToUnit(numberType.maximum, characteristic.scale),
-  }
+  const typeRange = findTypeRangeInUnit(characteristic)
+  return { minimum: characteristic.minimum ?? typeRange.minimum, maximum: characteristic.maximum ?? typeRange.maximum }
+}
+
+export function findFieldByteLength(field: StructField) {
+  return field.kind === 'bool' ? BOOL_BYTE_LENGTH : NUMBER_TYPES[field.type].byteLength
+}
+
+export function findStructByteLength(fields: StructField[]) {
+  return fields.reduce((total, field) => total + findFieldByteLength(field), 0)
+}
+
+export function findMaxByteLength(characteristic: Characteristic) {
+  if (characteristic.kind === 'number') return NUMBER_TYPES[characteristic.type].byteLength
+  if (characteristic.kind === 'text') return characteristic.maxLength
+  if (characteristic.kind === 'struct') return findStructByteLength(characteristic.fields)
+  if (characteristic.kind === 'enum') return ENUM_BYTE_LENGTH
+  return BOOL_BYTE_LENGTH
+}
+
+export function describeScaledNumber(value: ScaledNumber) {
+  const scaledType = value.scale === 1 ? value.type : `${value.type} × ${value.scale}`
+  return [scaledType, value.unit].filter(Boolean).join(', ')
 }
 
 export function describeType(characteristic: Characteristic) {
-  if (characteristic.kind === 'number') {
-    const scaledType = characteristic.scale === 1 ? characteristic.type : `${characteristic.type} × ${characteristic.scale}`
-    return [scaledType, characteristic.unit].filter(Boolean).join(', ')
-  }
+  if (characteristic.kind === 'number') return describeScaledNumber(characteristic)
   if (characteristic.kind === 'text') return `${characteristic.isSecret ? 'secret' : 'string'}, up to ${characteristic.maxLength} bytes`
+  if (characteristic.kind === 'struct') return `struct, ${findStructByteLength(characteristic.fields)} bytes`
+  if (characteristic.kind === 'enum') return `enum: ${characteristic.values.join(', ')}`
   return characteristic.kind
+}
+
+export function formatShortUuid(shortUuid: number) {
+  return `0x${shortUuid.toString(16).toUpperCase().padStart(4, '0')}`
 }

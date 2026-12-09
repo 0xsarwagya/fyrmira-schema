@@ -1,6 +1,6 @@
 {
   "name": "@fyrmira/schema-compiler",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compiles one Bluetooth device schema into a firmware C header, a typed TypeScript client and the docs.",
   "license": "MIT",
   "type": "module",
