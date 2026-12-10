@@ -81,7 +81,7 @@ The reserved names:
 `fyrmira.schema.json` describes the schema for editors. Put this line at the top of the schema file:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/0xsarwagya/fyrmira-schema/v0.6.1/fyrmira.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/0xsarwagya/fyrmira-schema/v0.6.2/fyrmira.schema.json
 ```
 
 VS Code with Red Hat's YAML extension, and any other editor that runs yaml-language-server, then completes field names, types and SIG names as you type, and underlines an unknown type, a missing `access` or a secret that can be read. The compiler still has the last word: it also checks ranges, sizes and reused UUIDs, which a JSON Schema can't express. `npx fyrmira-schema json-schema` prints the same file for offline use.
