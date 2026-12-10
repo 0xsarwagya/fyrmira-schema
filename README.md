@@ -159,7 +159,7 @@ Warnings don't stop the build. You get one for:
 Node 20 or later.
 
 ```sh
-npm install --save-dev github:0xsarwagya/fyrmira-schema
+npm install --save-dev @fyrmira/schema-compiler
 npx fyrmira-schema schema/station.yaml --out gen
 ```
 
