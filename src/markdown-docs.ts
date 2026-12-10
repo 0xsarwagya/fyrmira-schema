@@ -12,6 +12,7 @@ import {
   findFieldByteLength,
   findRangeInUnit,
   findStructByteLength,
+  formatRawHex,
   formatShortUuid,
   NUMBER_TYPES,
   SMP_CHARACTERISTIC_UUID,
@@ -24,7 +25,7 @@ const SECURITY_NOTES = {
   encrypted:
     "- **encrypted**: the phone must pair with the device before it can use the characteristic.",
   authenticated:
-    "- **authenticated**: pairing must also be protected from interception, with a passkey or numeric comparison.",
+    "- **authenticated**: pairing must also be protected against a man in the middle. Which pairing method the phone and the device use depends on the device's display and buttons.",
 };
 
 function formatRange(characteristic: Characteristic) {
@@ -32,9 +33,12 @@ function formatRange(characteristic: Characteristic) {
     return "";
   }
   const { minimum, maximum } = findRangeInUnit(characteristic);
-  return [`${minimum} to ${maximum}`, characteristic.unit]
+  const range = [`${minimum} to ${maximum}`, characteristic.unit]
     .filter(Boolean)
     .join(" ");
+  return characteristic.unknownRawValue === undefined
+    ? range
+    : `${range}; ${formatRawHex(characteristic.unknownRawValue, characteristic.type)} means not known`;
 }
 
 function formatRow(characteristic: Characteristic, hasSecurityColumn: boolean) {

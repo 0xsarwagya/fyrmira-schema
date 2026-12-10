@@ -108,7 +108,12 @@ export interface ScaledNumber {
 }
 
 export type NumberCharacteristic = BaseCharacteristic &
-  ScaledNumber & { kind: "number"; minimum?: number; maximum?: number };
+  ScaledNumber & {
+    kind: "number";
+    minimum?: number;
+    maximum?: number;
+    unknownRawValue?: number;
+  };
 
 export type BoolCharacteristic = BaseCharacteristic & { kind: "bool" };
 
@@ -172,6 +177,7 @@ export const DEFAULT_NOTIFICATION_LENGTH = 20;
 
 const BOOL_BYTE_LENGTH = 1;
 const ENUM_BYTE_LENGTH = 1;
+const BITS_PER_BYTE = 8;
 
 export function isWritable(characteristic: Characteristic) {
   return (
@@ -272,4 +278,11 @@ export function describeType(characteristic: Characteristic) {
 
 export function formatShortUuid(shortUuid: number) {
   return `0x${shortUuid.toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+// A raw value as the bytes on the wire read in hex: -32768 in an i16 is 0x8000
+export function formatRawHex(rawValue: number, type: NumberTypeName) {
+  const bitCount = BITS_PER_BYTE * NUMBER_TYPES[type].byteLength;
+  const unsignedValue = rawValue < 0 ? rawValue + 2 ** bitCount : rawValue;
+  return `0x${unsignedValue.toString(16).toUpperCase()}`;
 }

@@ -33,7 +33,7 @@ The device takes its name from the file: `thermo.yaml` generates `thermo.h`, `th
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `type`       | `bool`, `u8`, `u16`, `u32`, `i8`, `i16`, `i32`, `f32`, `string`, `secret`, `enum`, `struct` or `command`. Required, unless `standard` is set.                                                                                          |
 | `access`     | Any of `read`, `write`, `write_without_response`, `notify` and `indicate`. Required. A `secret` is never read back, so it takes `[write]` only. A `command` carries no value, so it takes `write` or `write_without_response`.         |
-| `security`   | `none`, `encrypted` (the phone must pair first) or `authenticated` (pairing must also resist interception). A `secret` defaults to `encrypted` and can't be `none`; everything else defaults to `none`.                                |
+| `security`   | `none`, `encrypted` (the phone must pair first) or `authenticated` (pairing must also be protected against a man in the middle). A `secret` defaults to `encrypted` and can't be `none`; everything else defaults to `none`.           |
 | `unit`       | For numbers: the unit, such as `"°C"`. It also names the value in the generated code.                                                                                                                                                  |
 | `scale`      | For numbers: the size of one raw step, such as `0.01`. The firmware sends whole numbers and the client converts them.                                                                                                                  |
 | `min`, `max` | For numbers: the allowed range, in the unit. For `string` and `secret`: `max` is the length in bytes, from 1 to 512, and is required.                                                                                                  |
@@ -52,7 +52,7 @@ The reserved names:
 `fyrmira.schema.json` describes the schema for editors. Put this line at the top of the schema file:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/0xsarwagya/fyrmira-schema/v0.3.0/fyrmira.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/0xsarwagya/fyrmira-schema/v0.4.0/fyrmira.schema.json
 ```
 
 VS Code with Red Hat's YAML extension, and any other editor that runs yaml-language-server, then completes field names, types and SIG names as you type, and underlines an unknown type, a missing `access` or a secret that can be read. The compiler still has the last word: it also checks ranges, sizes and reused UUIDs, which a JSON Schema can't express. `npx fyrmira-schema json-schema` prints the same file for offline use.
@@ -68,10 +68,12 @@ VS Code with Red Hat's YAML extension, and any other editor that runs yaml-langu
 | `write_without_response` | the same callback as `write`                   | `await thermo.stream.writeWithoutResponse(9)` |
 | `command`                | `void thermo_on_factory_reset(void);`          | `await thermo.factoryReset()`                 |
 
-- A struct becomes a packed C struct with a `_Static_assert` on its size, and a TypeScript type with a decoder.
+- A struct becomes a packed C struct with a `_Static_assert` on its size, and a TypeScript type with a decoder. The header stops the build with `#error` on a compiler or target that would lay the struct out differently from the wire: anything but GCC or Clang on a little-endian target, or floats that aren't IEEE 754 single precision.
 - An enum becomes a C enum and a TypeScript union; the client reads a position it doesn't know as `undefined`.
+- A SIG value that can say "not known" reads as `undefined` in the client, and the header names it for the firmware, such as `THERMO_TEMPERATURE_UNKNOWN` (0x8000).
 - Each characteristic gets a UUID derived from the device and characteristic names, so reordering the schema keeps every UUID.
-- The client checks ranges, enum values and string lengths before it writes.
+- The client checks ranges, enum values and string lengths before it writes, and refuses a fraction for a value counted in whole steps; a scaled value rounds to its nearest step. It refuses a value from the device of the wrong length with an error that names the characteristic.
+- Each characteristic gets its GATT flags for the Bluetooth host, so its security is enforced by the stack and not only declared: `THERMO_WIFI_KEY_ZEPHYR_PROPERTIES` and `_ZEPHYR_PERMISSIONS` (and `_ZEPHYR_CCC_PERMISSIONS` for a pushed value) for Zephyr, and `THERMO_WIFI_KEY_NIMBLE_FLAGS` for NimBLE on ESP-IDF. A secured value that is notified or indicated also secures its subscription.
 - A value that is notified or indicated and can be longer than 20 bytes gets a warning: that is all a notification carries until the app asks for a bigger MTU.
 
 The client talks to the device through a transport you provide:
@@ -87,6 +89,8 @@ const thermo = createThermo({
 ```
 
 `writeWithoutResponse: (uuid, bytes) => …` joins them when a characteristic uses `write_without_response`.
+
+The compiler generates the interface, not the firmware: the header declares the functions and flags, and your firmware registers the GATT table, handles subscriptions and runs firmware updates. [Fyrmira's reference firmware](https://www.fyrmira.dev/) does that for nRF52 on Zephyr and ESP32 on ESP-IDF.
 
 ## Run it
 

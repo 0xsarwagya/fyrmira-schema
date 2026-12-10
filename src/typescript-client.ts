@@ -4,12 +4,14 @@ import type {
   Characteristic,
   DeviceSchema,
   EnumCharacteristic,
+  NumberCharacteristic,
   ScaledNumber,
   StructCharacteristic,
   StructField,
 } from "./value-types.ts";
 import {
   findFieldByteLength,
+  findMaxByteLength,
   findRangeInUnit,
   findScaleDivisor,
   findStructByteLength,
@@ -53,7 +55,27 @@ const HELPERS = {
     "}",
     "",
   ],
-  textRead: ["const textDecoder = new TextDecoder()", ""],
+  wholeNumberCheck: [
+    "function assertWholeNumber(name: string, value: number) {",
+    "  if (!Number.isInteger(value)) throw new RangeError(`${name} must be a whole number, got ${value}`)",
+    "}",
+    "",
+  ],
+  byteLengthCheck: [
+    "function assertByteLength(name: string, view: DataView, byteLength: number) {",
+    "  if (view.byteLength !== byteLength) throw new Error(`${name} needs a ${byteLength}-byte value, got a ${view.byteLength}-byte value`)",
+    "}",
+    "",
+  ],
+  textRead: [
+    "const textDecoder = new TextDecoder()",
+    "",
+    "function decodeText(name: string, view: DataView, maxLength: number) {",
+    "  if (view.byteLength > maxLength) throw new Error(`${name} must be at most ${maxLength} bytes, got ${view.byteLength}`)",
+    "  return textDecoder.decode(view)",
+    "}",
+    "",
+  ],
   enumWrite: [
     "function encodeEnum<Value extends string>(name: string, values: readonly Value[], value: Value) {",
     "  const index = values.indexOf(value)",
@@ -98,13 +120,20 @@ function formatEndianness(value: ScaledNumber) {
   return NUMBER_TYPES[value.type].byteLength > 1 ? ", true" : "";
 }
 
-function formatNumberDecode(value: ScaledNumber, offset: number) {
-  const rawValue = `view.get${NUMBER_TYPES[value.type].dataViewType}(${offset}${formatEndianness(value)})`;
+function formatRawRead(value: ScaledNumber, offset: number) {
+  return `view.get${NUMBER_TYPES[value.type].dataViewType}(${offset}${formatEndianness(value)})`;
+}
+
+function formatUnitConversion(value: ScaledNumber, rawValue: string) {
   if (value.scale === 1) {
     return rawValue;
   }
   const divisor = findScaleDivisor(value.scale);
   return divisor ? `${rawValue} / ${divisor}` : `${rawValue} * ${value.scale}`;
+}
+
+function formatNumberDecode(value: ScaledNumber, offset: number) {
+  return formatUnitConversion(value, formatRawRead(value, offset));
 }
 
 function formatScaledValue(value: ScaledNumber, valueInUnit: string) {
@@ -117,9 +146,16 @@ function formatScaledValue(value: ScaledNumber, valueInUnit: string) {
     : `${valueInUnit} / ${value.scale}`;
 }
 
+// A whole-step value is checked, not rounded; a scaled one rounds to its nearest step
+function takesWholeNumbers(value: ScaledNumber) {
+  return NUMBER_TYPES[value.type].isInteger && value.scale === 1;
+}
+
 function formatRawNumber(value: ScaledNumber, valueInUnit: string) {
-  const scaled = formatScaledValue(value, valueInUnit);
-  return NUMBER_TYPES[value.type].isInteger ? `Math.round(${scaled})` : scaled;
+  if (takesWholeNumbers(value) || !NUMBER_TYPES[value.type].isInteger) {
+    return formatScaledValue(value, valueInUnit);
+  }
+  return `Math.round(${formatScaledValue(value, valueInUnit)})`;
 }
 
 function listFieldOffsets(fields: StructField[]) {
@@ -131,17 +167,26 @@ function listFieldOffsets(fields: StructField[]) {
   });
 }
 
-function formatStructDecoderName(
-  characteristic: StructCharacteristic,
+function formatDecoderName(
+  characteristic: ValueCharacteristic,
   deviceName: string
 ) {
   return `decode${formatTypeName(characteristic, deviceName)}`;
 }
 
-function declareStructDecoder(
-  characteristic: StructCharacteristic,
+function formatDecodedType(
+  characteristic: ValueCharacteristic,
   deviceName: string
 ) {
+  const valueType = formatValueType(characteristic, deviceName);
+  const canBeUnknown =
+    characteristic.kind === "enum" ||
+    (characteristic.kind === "number" &&
+      characteristic.unknownRawValue !== undefined);
+  return canBeUnknown ? `${valueType} | undefined` : valueType;
+}
+
+function listStructDecode(characteristic: StructCharacteristic) {
   const properties = listFieldOffsets(characteristic.fields).map(
     ({ field, offset }) => {
       const decode =
@@ -151,30 +196,55 @@ function declareStructDecoder(
       return `    ${toCamelCase(field.name)}: ${decode},`;
     }
   );
+  return ["  return {", ...properties, "  }"];
+}
+
+function listNumberDecode(characteristic: NumberCharacteristic) {
+  if (characteristic.unknownRawValue === undefined) {
+    return [`  return ${formatNumberDecode(characteristic, 0)}`];
+  }
   return [
-    `function ${formatStructDecoderName(characteristic, deviceName)}(view: DataView): ${formatTypeName(characteristic, deviceName)} {`,
-    "  return {",
-    ...properties,
-    "  }",
-    "}",
-    "",
+    `  const rawValue = ${formatRawRead(characteristic, 0)}`,
+    `  return rawValue === ${characteristic.unknownRawValue} ? undefined : ${formatUnitConversion(characteristic, "rawValue")}`,
   ];
 }
 
-function formatDecode(characteristic: ValueCharacteristic, deviceName: string) {
-  if (characteristic.kind === "bool") {
-    return "view.getUint8(0) !== 0";
-  }
+function listDecode(characteristic: ValueCharacteristic, deviceName: string) {
   if (characteristic.kind === "text") {
-    return "textDecoder.decode(view)";
+    return [
+      `  return decodeText('${characteristic.key}', view, ${characteristic.maxLength})`,
+    ];
   }
+  const lengthCheck = `  assertByteLength('${characteristic.key}', view, ${findMaxByteLength(characteristic)})`;
   if (characteristic.kind === "struct") {
-    return `${formatStructDecoderName(characteristic, deviceName)}(view)`;
+    return [lengthCheck, ...listStructDecode(characteristic)];
+  }
+  if (characteristic.kind === "number") {
+    return [lengthCheck, ...listNumberDecode(characteristic)];
   }
   if (characteristic.kind === "enum") {
-    return `${formatEnumValuesName(characteristic, deviceName)}[view.getUint8(0)] as ${formatTypeName(characteristic, deviceName)} | undefined`;
+    return [
+      lengthCheck,
+      `  return ${formatEnumValuesName(characteristic, deviceName)}[view.getUint8(0)] as ${formatDecodedType(characteristic, deviceName)}`,
+    ];
   }
-  return formatNumberDecode(characteristic, 0);
+  return [lengthCheck, "  return view.getUint8(0) !== 0"];
+}
+
+function isDecoded(characteristic: Characteristic) {
+  return characteristic.access.includes("read") || isPushed(characteristic);
+}
+
+function declareDecoder(characteristic: Characteristic, deviceName: string) {
+  if (characteristic.kind === "command" || !isDecoded(characteristic)) {
+    return [];
+  }
+  return [
+    `function ${formatDecoderName(characteristic, deviceName)}(view: DataView): ${formatDecodedType(characteristic, deviceName)} {`,
+    ...listDecode(characteristic, deviceName),
+    "}",
+    "",
+  ];
 }
 
 function formatStructEncode(
@@ -214,28 +284,45 @@ function formatEncode(
   return `encodeBytes(${byteLength}, (view) => view.set${dataViewType}(0, ${formatRawNumber(characteristic, parameterName)}${formatEndianness(characteristic)}))`;
 }
 
-function listRangeChecks(
+function listNumberChecks(
+  name: string,
+  value: ScaledNumber,
+  valueInUnit: string,
+  range: { minimum: number; maximum: number }
+) {
+  return [
+    ...(takesWholeNumbers(value)
+      ? [`assertWholeNumber('${name}', ${valueInUnit})`]
+      : []),
+    `assertInRange('${name}', ${valueInUnit}, ${range.minimum}, ${range.maximum})`,
+  ];
+}
+
+function listValueChecks(
   characteristic: ValueCharacteristic,
   parameterName: string
 ) {
   if (characteristic.kind === "number") {
-    const { minimum, maximum } = findRangeInUnit(characteristic);
-    return [
-      `assertInRange('${characteristic.key}', ${parameterName}, ${minimum}, ${maximum})`,
-    ];
+    return listNumberChecks(
+      characteristic.key,
+      characteristic,
+      parameterName,
+      findRangeInUnit(characteristic)
+    );
   }
   if (characteristic.kind !== "struct") {
     return [];
   }
-  return characteristic.fields.flatMap((field) => {
-    if (field.kind === "bool") {
-      return [];
-    }
-    const { minimum, maximum } = findTypeRangeInUnit(field);
-    return [
-      `assertInRange('${characteristic.key}.${field.name}', ${parameterName}.${toCamelCase(field.name)}, ${minimum}, ${maximum})`,
-    ];
-  });
+  return characteristic.fields.flatMap((field) =>
+    field.kind === "bool"
+      ? []
+      : listNumberChecks(
+          `${characteristic.key}.${field.name}`,
+          field,
+          `${parameterName}.${toCamelCase(field.name)}`,
+          findTypeRangeInUnit(field)
+        )
+  );
 }
 
 function formatWrite(
@@ -246,13 +333,13 @@ function formatWrite(
   deviceName: string
 ) {
   const write = `transport.${methodName}(uuids.${toCamelCase(characteristic.key)}, ${formatEncode(characteristic, parameterName, deviceName)})`;
-  const rangeChecks = listRangeChecks(characteristic, parameterName);
-  if (rangeChecks.length === 0) {
+  const valueChecks = listValueChecks(characteristic, parameterName);
+  if (valueChecks.length === 0) {
     return [`      ${methodName}: (${parameter}) => ${write},`];
   }
   return [
     `      ${methodName}: (${parameter}) => {`,
-    ...rangeChecks.map((check) => `        ${check}`),
+    ...valueChecks.map((check) => `        ${check}`),
     `        return ${write}`,
     "      },",
   ];
@@ -268,19 +355,17 @@ function formatMember(characteristic: Characteristic, deviceName: string) {
   }
   const parameterName = toCamelCase(nameValueInUnit(characteristic));
   const valueType = formatValueType(characteristic, deviceName);
-  const decodedType =
-    characteristic.kind === "enum" ? `${valueType} | undefined` : valueType;
-  const decode = formatDecode(characteristic, deviceName);
+  const decoderName = formatDecoderName(characteristic, deviceName);
   return [
     `    ${clientName}: {`,
     ...(characteristic.access.includes("read")
       ? [
-          `      read: () => transport.read(uuids.${clientName}).then((view) => ${decode}),`,
+          `      read: () => transport.read(uuids.${clientName}).then(${decoderName}),`,
         ]
       : []),
     ...(isPushed(characteristic)
       ? [
-          `      subscribe: (listener: (${parameterName}: ${decodedType}) => void) => transport.subscribe(uuids.${clientName}, (view) => listener(${decode})),`,
+          `      subscribe: (listener: (${parameterName}: ${formatDecodedType(characteristic, deviceName)}) => void) => transport.subscribe(uuids.${clientName}, (view) => listener(${decoderName}(view))),`,
         ]
       : []),
     ...listWriteMethods(characteristic).flatMap((method) =>
@@ -314,11 +399,22 @@ function declareValueType(characteristic: Characteristic, deviceName: string) {
     (field) =>
       `${toCamelCase(field.name)}: ${field.kind === "bool" ? "boolean" : "number"}`
   );
-  return [
-    `export type ${typeName} = { ${properties.join("; ")} }`,
-    "",
-    ...declareStructDecoder(characteristic, deviceName),
-  ];
+  return [`export type ${typeName} = { ${properties.join("; ")} }`, ""];
+}
+
+function isWrittenInWholeNumbers(characteristic: Characteristic) {
+  if (!isWritable(characteristic)) {
+    return false;
+  }
+  if (characteristic.kind === "number") {
+    return takesWholeNumbers(characteristic);
+  }
+  return (
+    characteristic.kind === "struct" &&
+    characteristic.fields.some(
+      (field) => field.kind === "number" && takesWholeNumbers(field)
+    )
+  );
 }
 
 function selectHelpers(characteristics: Characteristic[]) {
@@ -327,15 +423,21 @@ function selectHelpers(characteristics: Characteristic[]) {
       (characteristic) =>
         kinds.includes(characteristic.kind) && isWritable(characteristic)
     );
-  const isTextRead = characteristics.some(
-    (characteristic) =>
-      characteristic.kind === "text" &&
-      (characteristic.access.includes("read") || isPushed(characteristic))
-  );
+  const isDecodedAs = (isText: boolean) =>
+    characteristics.some(
+      (characteristic) =>
+        characteristic.kind !== "command" &&
+        isDecoded(characteristic) &&
+        (characteristic.kind === "text") === isText
+    );
   return [
     ...(isWritten(["number", "struct"]) ? HELPERS.rangeCheck : []),
+    ...(characteristics.some(isWrittenInWholeNumbers)
+      ? HELPERS.wholeNumberCheck
+      : []),
     ...(isWritten(["text"]) ? HELPERS.textWrite : []),
-    ...(isTextRead ? HELPERS.textRead : []),
+    ...(isDecodedAs(false) ? HELPERS.byteLengthCheck : []),
+    ...(isDecodedAs(true) ? HELPERS.textRead : []),
     ...(isWritten(["enum"]) ? HELPERS.enumWrite : []),
   ];
 }
@@ -395,9 +497,10 @@ export function generateTypeScriptClient(
     "} as const",
     "",
     ...firmwareUpdateLines,
-    ...characteristics.flatMap((characteristic) =>
-      declareValueType(characteristic, deviceName)
-    ),
+    ...characteristics.flatMap((characteristic) => [
+      ...declareValueType(characteristic, deviceName),
+      ...declareDecoder(characteristic, deviceName),
+    ]),
     ...selectHelpers(characteristics),
     `export function create${typeName}(transport: ${typeName}Transport) {`,
     `  const uuids = ${constantPrefix}_CHARACTERISTIC_UUIDS`,

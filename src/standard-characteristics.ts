@@ -7,7 +7,12 @@ interface StandardService {
 }
 
 type StandardValue =
-  | ({ kind: "number"; minimum?: number; maximum?: number } & ScaledNumber)
+  | ({
+      kind: "number";
+      minimum?: number;
+      maximum?: number;
+      unknownRawValue?: number;
+    } & ScaledNumber)
   | { kind: "text" };
 
 export interface StandardCharacteristic {
@@ -66,6 +71,7 @@ export const STANDARD_CHARACTERISTICS = new Map<string, StandardCharacteristic>(
         unit: "°C",
         minimum: -273.15,
         maximum: 327.67,
+        unknownRawValue: -0x8000,
       },
       allowedAccess: MEASUREMENT_ACCESS,
     },
@@ -80,6 +86,7 @@ export const STANDARD_CHARACTERISTICS = new Map<string, StandardCharacteristic>(
         unit: "%",
         minimum: 0,
         maximum: 100,
+        unknownRawValue: 0xffff,
       },
       allowedAccess: MEASUREMENT_ACCESS,
     },

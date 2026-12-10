@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -431,4 +432,104 @@ test("the published JSON Schema is the one the compiler generates", () => {
     readFileSync(new URL("../fyrmira.schema.json", import.meta.url), "utf8")
   );
   assert.deepEqual(publishedJsonSchema, createJsonSchema());
+});
+
+test("the client reads the SIG's not-known temperature as undefined", async () => {
+  const { sensor } = await loadSensorClient([0x00, 0x80]);
+  assert.equal(await sensor.temperature.read(), undefined);
+});
+
+test("the header names the SIG's not-known temperature for the firmware", () => {
+  assert.match(
+    readSensorFile("c"),
+    /^#define SENSOR_TEMPERATURE_UNKNOWN -32768$/mu
+  );
+});
+
+test("the client refuses a value of the wrong length from the device", async () => {
+  const { sensor } = await loadSensorClient([0x56]);
+  await assert.rejects(
+    sensor.temperature.read(),
+    /temperature needs a 2-byte value, got a 1-byte value/u
+  );
+});
+
+test("the client refuses a fraction for a whole-number value", async () => {
+  const { thermo } = await loadThermoClient();
+  assert.throws(
+    () => thermo.interval.write(100.7),
+    /interval must be a whole number, got 100\.7/u
+  );
+});
+
+test("Zephyr subscriptions to an authenticated value need an authenticated link", () => {
+  assert.match(
+    readSensorFile("c"),
+    /^#define SENSOR_ALARM_ZEPHYR_CCC_PERMISSIONS \(BT_GATT_PERM_READ \| BT_GATT_PERM_WRITE_AUTHEN\)$/mu
+  );
+});
+
+test("NimBLE subscriptions to an authenticated value need an authenticated link", () => {
+  assert.match(
+    readSensorFile("c"),
+    /^#define SENSOR_ALARM_NIMBLE_FLAGS \(BLE_GATT_CHR_F_INDICATE \| BLE_GATT_CHR_F_NOTIFY_INDICATE_AUTHEN\)$/mu
+  );
+});
+
+test("NimBLE writes to a secret need an encrypted link", () => {
+  assert.match(
+    readSensorFile("c"),
+    /^#define SENSOR_WIFI_KEY_NIMBLE_FLAGS \(BLE_GATT_CHR_F_WRITE \| BLE_GATT_CHR_F_WRITE_ENC\)$/mu
+  );
+});
+
+const WIRE_SCHEMA =
+  'sample: { type: struct, fields: { x: i16, moving: bool, gain: { type: f32, unit: "dB" }, count: { type: u32 } }, scale: 0.001, unit: "g", access: [write] }';
+const WIRE_PROGRAM = `#include <stdio.h>
+#include "wire.h"
+
+int main(void) {
+\tconst struct wire_sample sample = { .x = -1234, .moving = true, .gain = 1.5f, .count = 70000 };
+\tconst unsigned char *bytes = (const unsigned char *)&sample;
+\tfor (size_t index = 0; index < sizeof sample; index++) {
+\t\tprintf("%d ", bytes[index]);
+\t}
+\treturn 0;
+}
+`;
+
+async function writeStructBytesWithC(header: string) {
+  const folder = await mkdtemp(join(tmpdir(), "fyrmira-wire-"));
+  const programPath = join(folder, "wire.c");
+  const executablePath = join(folder, "wire");
+  await writeFile(join(folder, "wire.h"), header);
+  await writeFile(programPath, WIRE_PROGRAM);
+  execFileSync("cc", [
+    "-std=c11",
+    "-Wall",
+    "-Werror",
+    "-o",
+    executablePath,
+    programPath,
+  ]);
+  return execFileSync(executablePath, { encoding: "utf8" })
+    .trim()
+    .split(" ")
+    .map(Number);
+}
+
+test("the client writes a struct as the same bytes as the C struct", async () => {
+  const [header, client] = compileSchema(WIRE_SCHEMA, "schema/wire.yaml").files;
+  const { createWire } = await importClient(client.contents, "wire");
+  const writes: RecordedWrite[] = [];
+  await createWire(createRecordingTransport([], writes)).sample.write({
+    x: -1.234,
+    moving: true,
+    gain: 1.5,
+    count: 70_000,
+  });
+  assert.deepEqual(
+    writes[0].value,
+    await writeStructBytesWithC(header.contents)
+  );
 });

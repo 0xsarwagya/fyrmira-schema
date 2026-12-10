@@ -1,8 +1,10 @@
 import { nameRawValue, nameStructMember } from "./names.ts";
 import type {
+  Access,
   Characteristic,
   DeviceSchema,
   NumberCharacteristic,
+  Security,
   Service,
   StructField,
 } from "./value-types.ts";
@@ -19,8 +21,47 @@ import {
 type ValueCharacteristic = Exclude<Characteristic, { kind: "command" }>;
 
 const FRACTION_OR_EXPONENT_PATTERN = /[.e]/u;
-const STRUCT_LAYOUT_NOTE =
-  "/* Structs are packed and little-endian on the wire, the way nRF52 and ESP32 store them */";
+const STRUCT_LAYOUT_CHECKS = [
+  "/* Structs go on the wire as their bytes in memory: packed and little-endian, as on nRF52 and ESP32 */",
+  "#if !defined(__GNUC__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__",
+  '#error "The structs in this header need GCC or Clang on a little-endian target"',
+  "#endif",
+  "",
+];
+const FLOAT_LAYOUT_CHECK =
+  '_Static_assert(sizeof(float) == 4 && FLT_MANT_DIG == 24, "f32 fields need IEEE 754 single-precision floats");';
+const GATT_FLAGS_NOTE =
+  "/* Each characteristic's GATT flags: ZEPHYR_* for Zephyr's GATT table, NIMBLE_FLAGS for NimBLE on ESP-IDF */";
+
+const ZEPHYR_PROPERTIES: Record<Access, string> = {
+  read: "BT_GATT_CHRC_READ",
+  write: "BT_GATT_CHRC_WRITE",
+  write_without_response: "BT_GATT_CHRC_WRITE_WITHOUT_RESP",
+  notify: "BT_GATT_CHRC_NOTIFY",
+  indicate: "BT_GATT_CHRC_INDICATE",
+};
+const ZEPHYR_READ_PERMISSIONS: Record<Security, string> = {
+  none: "BT_GATT_PERM_READ",
+  encrypted: "BT_GATT_PERM_READ_ENCRYPT",
+  authenticated: "BT_GATT_PERM_READ_AUTHEN",
+};
+const ZEPHYR_WRITE_PERMISSIONS: Record<Security, string> = {
+  none: "BT_GATT_PERM_WRITE",
+  encrypted: "BT_GATT_PERM_WRITE_ENCRYPT",
+  authenticated: "BT_GATT_PERM_WRITE_AUTHEN",
+};
+const NIMBLE_ACCESS_FLAGS: Record<Access, string> = {
+  read: "BLE_GATT_CHR_F_READ",
+  write: "BLE_GATT_CHR_F_WRITE",
+  write_without_response: "BLE_GATT_CHR_F_WRITE_NO_RSP",
+  notify: "BLE_GATT_CHR_F_NOTIFY",
+  indicate: "BLE_GATT_CHR_F_INDICATE",
+};
+const NIMBLE_SECURITY_SUFFIXES: Record<Security, string | undefined> = {
+  none: undefined,
+  encrypted: "ENC",
+  authenticated: "AUTHEN",
+};
 
 function formatTypeName(characteristic: Characteristic, deviceName: string) {
   return `${deviceName}_${characteristic.key}`;
@@ -107,6 +148,8 @@ function declareLimits(characteristic: Characteristic, macroPrefix: string) {
       `#define ${macroPrefix}_MIN ${formatCNumber(characteristic, characteristic.minimum)}`,
     characteristic.maximum !== undefined &&
       `#define ${macroPrefix}_MAX ${formatCNumber(characteristic, characteristic.maximum)}`,
+    characteristic.unknownRawValue !== undefined &&
+      `#define ${macroPrefix}_UNKNOWN ${characteristic.unknownRawValue}`,
   ].filter((line) => typeof line === "string");
 }
 
@@ -123,6 +166,56 @@ function declareUuid(characteristic: Characteristic, macroPrefix: string) {
       : [
           `#define ${macroPrefix}_SECURITY_${characteristic.security.toUpperCase()} 1`,
         ]),
+  ];
+}
+
+function joinFlags(flags: (string | false)[], noFlags: string) {
+  const presentFlags = flags.filter((flag) => typeof flag === "string");
+  if (presentFlags.length === 0) {
+    return noFlags;
+  }
+  return presentFlags.length === 1
+    ? presentFlags[0]
+    : `(${presentFlags.join(" | ")})`;
+}
+
+function listNimbleFlags(characteristic: Characteristic) {
+  const suffix = NIMBLE_SECURITY_SUFFIXES[characteristic.security];
+  return [
+    ...characteristic.access.map((access) => NIMBLE_ACCESS_FLAGS[access]),
+    suffix !== undefined &&
+      characteristic.access.includes("read") &&
+      `BLE_GATT_CHR_F_READ_${suffix}`,
+    suffix !== undefined &&
+      isWritable(characteristic) &&
+      `BLE_GATT_CHR_F_WRITE_${suffix}`,
+    suffix !== undefined &&
+      isPushed(characteristic) &&
+      `BLE_GATT_CHR_F_NOTIFY_INDICATE_${suffix}`,
+  ];
+}
+
+function declareGattFlags(characteristic: Characteristic, macroPrefix: string) {
+  const { access, security } = characteristic;
+  const zephyrPermissions = joinFlags(
+    [
+      access.includes("read") && ZEPHYR_READ_PERMISSIONS[security],
+      isWritable(characteristic) && ZEPHYR_WRITE_PERMISSIONS[security],
+    ],
+    "BT_GATT_PERM_NONE"
+  );
+  return [
+    `#define ${macroPrefix}_ZEPHYR_PROPERTIES ${joinFlags(
+      access.map((item) => ZEPHYR_PROPERTIES[item]),
+      "0"
+    )}`,
+    `#define ${macroPrefix}_ZEPHYR_PERMISSIONS ${zephyrPermissions}`,
+    ...(isPushed(characteristic)
+      ? [
+          `#define ${macroPrefix}_ZEPHYR_CCC_PERMISSIONS (BT_GATT_PERM_READ | ${ZEPHYR_WRITE_PERMISSIONS[security]})`,
+        ]
+      : []),
+    `#define ${macroPrefix}_NIMBLE_FLAGS ${joinFlags(listNimbleFlags(characteristic), "0")}`,
   ];
 }
 
@@ -166,6 +259,7 @@ function declareCharacteristic(
   return [
     `/* ${describeCharacteristic(characteristic)} */`,
     ...declareUuid(characteristic, macroPrefix),
+    ...declareGattFlags(characteristic, macroPrefix),
     ...declareLimits(characteristic, macroPrefix),
     ...declareType(characteristic, deviceName),
     ...declareFunctions(characteristic, deviceName),
@@ -191,8 +285,13 @@ function declareService(service: Service, deviceName: string) {
 export function generateCHeader(schema: DeviceSchema, schemaFileName: string) {
   const { deviceName, services, characteristics, firmwareUpdate } = schema;
   const guard = `${deviceName.toUpperCase()}_H`;
-  const hasStruct = characteristics.some(
+  const structs = characteristics.filter(
     (characteristic) => characteristic.kind === "struct"
+  );
+  const hasFloatField = structs.some((characteristic) =>
+    characteristic.fields.some(
+      (field) => field.kind === "number" && field.type === "f32"
+    )
   );
   const firmwareUpdateLines = firmwareUpdate
     ? [
@@ -207,12 +306,16 @@ export function generateCHeader(schema: DeviceSchema, schemaFileName: string) {
     `#ifndef ${guard}`,
     `#define ${guard}`,
     "",
+    ...(hasFloatField ? ["#include <float.h>"] : []),
     "#include <stdbool.h>",
     "#include <stdint.h>",
     "",
     ...services.flatMap((service) => declareService(service, deviceName)),
     "",
-    ...(hasStruct ? [STRUCT_LAYOUT_NOTE, ""] : []),
+    ...(structs.length > 0 ? STRUCT_LAYOUT_CHECKS : []),
+    ...(hasFloatField ? [FLOAT_LAYOUT_CHECK, ""] : []),
+    GATT_FLAGS_NOTE,
+    "",
     ...characteristics.flatMap((characteristic) =>
       declareCharacteristic(characteristic, deviceName)
     ),
