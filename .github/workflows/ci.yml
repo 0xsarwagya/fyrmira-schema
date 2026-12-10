@@ -32,6 +32,11 @@ jobs:
 
   zephyr:
     runs-on: ubuntu-latest
+    strategy:
+      # One chip failing still reports the others
+      fail-fast: false
+      matrix:
+        board: [nrf52840dk/nrf52840, nrf5340dk/nrf5340/cpuapp, nrf54l15dk/nrf54l15/cpuapp]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,10 +59,15 @@ jobs:
           manifest-file-name: examples/zephyr/west.yml
           toolchains: arm-zephyr-eabi
       - name: The generated GATT tables build on Zephyr
-        run: west build -b nrf52840dk/nrf52840 -d build fyrmira-schema/examples/zephyr
+        run: west build --sysbuild -b ${{ matrix.board }} -d build fyrmira-schema/examples/zephyr
 
   babblesim:
     runs-on: ubuntu-latest
+    strategy:
+      # One chip failing still reports the others
+      fail-fast: false
+      matrix:
+        station-board: [nrf52_bsim, nrf5340bsim/nrf5340/cpuapp, nrf54l15bsim/nrf54l15/cpuapp]
     env:
       BSIM_OUT_PATH: ${{ github.workspace }}/tools/bsim
       BSIM_COMPONENTS_PATH: ${{ github.workspace }}/tools/bsim/components
@@ -77,7 +87,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # The simulated nRF52 is a 32-bit Linux program
+      # The simulated boards are 32-bit Linux programs
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib
       - uses: zephyrproject-rtos/action-zephyr-setup@v1
         with:
@@ -85,9 +95,9 @@ jobs:
           manifest-file-name: examples/zephyr/west.yml
           toolchains: arm-zephyr-eabi
       - run: make -C tools/bsim everything -j "$(nproc)"
-      - name: The station and a tester build for the simulated nRF52
+      - name: The station builds for the simulated board, the tester for a simulated nRF52
         run: |
-          west build -b nrf52_bsim -d build-station fyrmira-schema/examples/zephyr
+          west build --sysbuild -b ${{ matrix.station-board }} -d build-station fyrmira-schema/examples/zephyr
           west build -b nrf52_bsim -d build-tester fyrmira-schema/test/bsim
       - name: The tester reads, writes, subscribes and pairs over the simulated radio
         run: fyrmira-schema/test/bsim/run.sh "$PWD/build-station/zephyr/zephyr.exe" "$PWD/build-tester/zephyr/zephyr.exe"

@@ -10,7 +10,8 @@ tester_log=$(mktemp)
 
 cd "$BSIM_OUT_PATH/bin"
 ./bs_2G4_phy_v1 -s="$simulation_id" -D=2 -sim_length="$simulated_microseconds" &
-"$station_executable" -s="$simulation_id" -d=0 &
-"$tester_executable" -s="$simulation_id" -d=1 | tee "$tester_log"
+# Real AES-CCM: the nRF54L15 model's stand-in cipher drops the last 4 bytes of each encrypted packet
+"$station_executable" -s="$simulation_id" -d=0 -RealEncryption=1 &
+"$tester_executable" -s="$simulation_id" -d=1 -RealEncryption=1 | tee "$tester_log"
 wait
 grep -q 'PASS$' "$tester_log"
