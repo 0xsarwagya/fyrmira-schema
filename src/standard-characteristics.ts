@@ -66,6 +66,7 @@ const ALERT_LEVELS: StandardValue = {
 const MEDICAL_FLOAT_MANTISSA_LIMIT = 0x7f_ff_fd;
 const HUNDREDTHS = 100;
 const NO_FLAGS = 0x00;
+const HEART_RATE_UINT16_FORMAT = 0x01;
 
 const WHOLE_DEGREES_CELSIUS = {
   kind: "number",
@@ -300,10 +301,11 @@ export const STANDARD_CHARACTERISTICS = new Map<string, StandardCharacteristic>(
       serviceName: "heart_rate",
       value: {
         kind: "number",
-        type: "u8",
+        type: "u16",
         scale: 1,
         unit: "bpm",
         prefix: [NO_FLAGS],
+        wideFormatFlag: HEART_RATE_UINT16_FORMAT,
       },
       allowedAccess: ["notify"],
       requiredAccess: ["notify"],

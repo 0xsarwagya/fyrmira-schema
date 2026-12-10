@@ -125,10 +125,12 @@ export type LimitedNumber = ScaledNumber & {
   unknownRawValue?: number;
 };
 
-// A SIG value can follow constant flag bytes, and travel as an IEEE 11073 medfloat32 with the scale's exponent
+// A SIG value can follow constant flag bytes, travel as an IEEE 11073 medfloat32 with the scale's exponent,
+// or travel as one byte when it fits, with wideFormatFlag set in the flags when it needs its full type
 export interface NumberFraming {
   isMedicalFloat?: boolean;
   prefix?: number[];
+  wideFormatFlag?: number;
 }
 
 export type NumberCharacteristic = BaseCharacteristic &

@@ -40,6 +40,14 @@ export function formatMacroPrefix(key: string, deviceName: string) {
   return `${deviceName}_${key}`.toUpperCase();
 }
 
+export function formatHexByte(byte: number) {
+  return `0x${byte.toString(16).padStart(2, "0")}`;
+}
+
+export function formatCommandMacro(deviceName: string) {
+  return `${deviceName.toUpperCase()}_RUN_COMMAND`;
+}
+
 export function formatTypeName(key: string, deviceName: string) {
   return `${deviceName}_${key}`;
 }
@@ -212,8 +220,21 @@ export function formatCNumber(value: LimitedNumber, valueInUnit: number) {
     : `${literal}.0f`;
 }
 
-// The raw limits worth checking: one at or past the type's own bound always holds
+// The raw limits worth checking: one at or past the type's own bound always holds, and the SIG's not-known value passes
 export function listRawLimitChecks(
+  value: LimitedNumber,
+  valueExpression: string,
+  macroPrefix: string
+) {
+  const checks = listRangeChecks(value, valueExpression, macroPrefix);
+  return value.unknownRawValue === undefined || checks.length === 0
+    ? checks
+    : [
+        `(${checks.join(" || ")}) && ${valueExpression} != ${macroPrefix}_UNKNOWN`,
+      ];
+}
+
+function listRangeChecks(
   value: LimitedNumber,
   valueExpression: string,
   macroPrefix: string

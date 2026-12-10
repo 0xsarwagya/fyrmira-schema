@@ -1,3 +1,4 @@
+import { formatHexByte } from "./c-values.ts";
 import { describeMeasurement } from "./descriptors.ts";
 import { toPascalCase } from "./names.ts";
 import type {
@@ -162,7 +163,16 @@ function describeWireFormat(characteristics: Characteristic[]) {
       "- An array’s values follow each other with no count in front; the length of the write or read says how many there are.",
     hasKind("series") &&
       `- A series notification starts with a ${SERIES_SEQUENCE_TYPE} sequence, the number of samples the device sent before this notification’s first one, then the samples in order, one interval apart.`,
-    hasKind("command") && "- A command is a write of one byte, 0x01.",
+    hasKind("command") &&
+      "- A command is a write of one byte, 0x01; the device refuses any other write.",
+    ...characteristics.flatMap((characteristic) =>
+      characteristic.kind === "number" &&
+      characteristic.wideFormatFlag !== undefined
+        ? [
+            `- \`${characteristic.key}\` sends flags ${formatHexByte(characteristic.prefix?.[0] ?? 0)} then one byte while its value fits in one, and flags ${formatHexByte(characteristic.wideFormatFlag)} then a ${characteristic.type} above that.`,
+          ]
+        : []
+    ),
   ].filter((line) => typeof line === "string");
 }
 

@@ -2,6 +2,7 @@ import type { ValueCharacteristic } from "./c-values.ts";
 import {
   describeCValue,
   formatGet,
+  formatHexByte,
   formatMacroPrefix,
   formatPut,
   formatTypeName,
@@ -12,11 +13,13 @@ import { findDecimalExponent } from "./descriptors.ts";
 import { nameStructMember } from "./names.ts";
 import type {
   Characteristic,
+  EnumCharacteristic,
   FlagsCharacteristic,
   ItemListCharacteristic,
   NumberCharacteristic,
   NumberTypeName,
   StructCharacteristic,
+  StructField,
   TextCharacteristic,
 } from "./value-types.ts";
 import {
@@ -107,6 +110,10 @@ function listItemListEncode(
     characteristic.kind === "series"
       ? [`\t${formatPut(SERIES_SEQUENCE_TYPE, "0", "sequence", devicePrefix)}`]
       : [];
+  const itemChecks = returnWhenAny(
+    listRawLimitChecks(characteristic, `${valueName}[index]`, macroPrefix),
+    NOT_ALLOWED
+  ).map((line) => `\t${line}`);
   return [
     ...(isFixed
       ? []
@@ -116,6 +123,7 @@ function listItemListEncode(
         )),
     ...header,
     `\tfor (size_t index = 0; index < ${count}; index++) {`,
+    ...itemChecks,
     `\t\t${formatPut(characteristic.type, formatItemOffset(characteristic), `${valueName}[index]`, devicePrefix)}`,
     "\t}",
     isFixed
@@ -142,15 +150,30 @@ function listStructEncode(
   context: CodecContext
 ) {
   let offset = 0;
+  const formatMember = (field: StructField) =>
+    `${context.valueName}->${nameStructMember(field.name)}`;
+  const fieldChecks = characteristic.fields.flatMap((field) =>
+    field.kind === "number"
+      ? listRawLimitChecks(
+          field,
+          formatMember(field),
+          `${context.macroPrefix}_${field.name.toUpperCase()}`
+        )
+      : []
+  );
   const puts = characteristic.fields.map((field) => {
     const fieldOffset = offset;
     offset += findFieldByteLength(field);
-    const member = `${context.valueName}->${nameStructMember(field.name)}`;
+    const member = formatMember(field);
     return field.kind === "bool"
       ? `\tbytes[${fieldOffset}] = ${member} ? 1 : 0;`
       : `\t${formatPut(field.type, String(fieldOffset), member, context.devicePrefix)}`;
   });
-  return [...puts, `\treturn ${offset};`];
+  return [
+    ...returnWhenAny(fieldChecks, NOT_ALLOWED),
+    ...puts,
+    `\treturn ${offset};`,
+  ];
 }
 
 // A medfloat32 is the scale's exponent in the top byte over a 24-bit mantissa, the raw value
@@ -166,10 +189,50 @@ function formatMedicalFloat(
   return `0x${exponentBits.toString(16).toUpperCase().padStart(8, "0")}U | ((uint32_t)${valueName} & 0x00FFFFFFU)`;
 }
 
+// The narrow form leaves out the flag and sends one byte; the SIG asks for it whenever the value fits
+function listNarrowFormEncode(
+  characteristic: NumberCharacteristic,
+  wideFormatFlag: number,
+  context: CodecContext
+) {
+  const { devicePrefix, valueName } = context;
+  const flags = characteristic.prefix?.[0] ?? 0;
+  const narrowLength = findPrefixByteLength(characteristic) + 1;
+  // biome-ignore lint/suspicious/noBitwiseOperators: the flag is one bit of the flags byte
+  const wideFlags = flags | wideFormatFlag;
+  return [
+    `\tif (${valueName} <= UINT8_MAX) {`,
+    `\t\tbytes[0] = ${formatHexByte(flags)};`,
+    `\t\tbytes[1] = (uint8_t)${valueName};`,
+    `\t\treturn ${narrowLength};`,
+    "\t}",
+    `\tbytes[0] = ${formatHexByte(wideFlags)};`,
+    `\t${formatPut(characteristic.type, "1", valueName, devicePrefix)}`,
+    `\treturn ${findMaxByteLength(characteristic)};`,
+  ];
+}
+
 function listNumberEncode(
   characteristic: NumberCharacteristic,
   context: CodecContext
 ) {
+  if (characteristic.wideFormatFlag !== undefined) {
+    return [
+      ...returnWhenAny(
+        listRawLimitChecks(
+          characteristic,
+          context.valueName,
+          context.macroPrefix
+        ),
+        NOT_ALLOWED
+      ),
+      ...listNarrowFormEncode(
+        characteristic,
+        characteristic.wideFormatFlag,
+        context
+      ),
+    ];
+  }
   const { devicePrefix, macroPrefix, valueName } = context;
   const prefix = characteristic.prefix ?? [];
   const offset = String(findPrefixByteLength(characteristic));
@@ -177,12 +240,10 @@ function listNumberEncode(
     ? `${devicePrefix}_put_le32(&bytes[${offset}], ${formatMedicalFloat(characteristic, valueName)});`
     : formatPut(characteristic.type, offset, valueName, devicePrefix);
   return [
-    ...(characteristic.isMedicalFloat
-      ? returnWhenAny(
-          listRawLimitChecks(characteristic, valueName, macroPrefix),
-          NOT_ALLOWED
-        )
-      : []),
+    ...returnWhenAny(
+      listRawLimitChecks(characteristic, valueName, macroPrefix),
+      NOT_ALLOWED
+    ),
     ...prefix.map((byte, index) => `\tbytes[${index}] = ${byte};`),
     `\t${put}`,
     `\treturn ${findMaxByteLength(characteristic)};`,
@@ -199,7 +260,14 @@ function listEncode(
     case "bool":
       return [`\tbytes[0] = ${valueName} ? 1 : 0;`, "\treturn 1;"];
     case "enum":
-      return [`\tbytes[0] = (uint8_t)${valueName};`, "\treturn 1;"];
+      return [
+        ...returnWhenAny(
+          listEnumChecks(characteristic, `(unsigned int)${valueName}`, context),
+          NOT_ALLOWED
+        ),
+        `\tbytes[0] = (uint8_t)${valueName};`,
+        "\treturn 1;",
+      ];
     case "text":
       return listTextEncode(context);
     case "struct":
@@ -209,6 +277,10 @@ function listEncode(
       return listItemListEncode(characteristic, context);
     case "flags":
       return [
+        ...returnWhenAny(
+          listFlagsChecks(characteristic, valueName, context),
+          NOT_ALLOWED
+        ),
         `\t${formatPut(findFlagsType(characteristic.bits.length), "0", valueName, devicePrefix)}`,
         `\treturn ${byteLength};`,
       ];
@@ -318,19 +390,46 @@ function formatItemsCount(itemByteLength: number) {
   return itemByteLength === 1 ? "length" : `length / ${itemByteLength}`;
 }
 
-function listFlagsDecode(
+// A bit without a name never travels
+function listFlagsChecks(
   characteristic: FlagsCharacteristic,
+  valueExpression: string,
   context: CodecContext
 ) {
   const type = findFlagsType(characteristic.bits.length);
   const isEveryBitUsed =
     characteristic.bits.length === NUMBER_TYPES[type].byteLength * 8;
+  return isEveryBitUsed
+    ? []
+    : [`(${valueExpression} & ~${context.macroPrefix}_ALL) != 0`];
+}
+
+function listEnumChecks(
+  characteristic: EnumCharacteristic,
+  valueExpression: string,
+  context: CodecContext
+) {
+  const formatValueMacro = (value: string | undefined) =>
+    formatMacroPrefix(`${characteristic.key}_${value}`, context.devicePrefix);
+  return [
+    ...(characteristic.firstCode
+      ? [`${valueExpression} < ${formatValueMacro(characteristic.values[0])}`]
+      : []),
+    `${valueExpression} > ${formatValueMacro(characteristic.values.at(-1))}`,
+  ];
+}
+
+function listFlagsDecode(
+  characteristic: FlagsCharacteristic,
+  context: CodecContext
+) {
+  const type = findFlagsType(characteristic.bits.length);
   return [
     ...returnWhen(`length != ${NUMBER_TYPES[type].byteLength}`, WRONG_LENGTH),
     ...listReceivedNumber(
       type,
       "0",
-      isEveryBitUsed ? [] : [`(received & ~${context.macroPrefix}_ALL) != 0`],
+      listFlagsChecks(characteristic, "received", context),
       context.devicePrefix
     ),
     `\t*${context.valueName} = received;`,
@@ -359,14 +458,7 @@ function listDecode(
       return [
         ...lengthCheck,
         ...returnWhenAny(
-          [
-            ...(characteristic.firstCode
-              ? [
-                  `bytes[0] < ${formatMacroPrefix(`${characteristic.key}_${characteristic.values[0]}`, devicePrefix)}`,
-                ]
-              : []),
-            `bytes[0] > ${formatMacroPrefix(`${characteristic.key}_${characteristic.values.at(-1)}`, devicePrefix)}`,
-          ],
+          listEnumChecks(characteristic, "bytes[0]", context),
           NOT_ALLOWED
         ),
         `\t*${valueName} = (enum ${formatTypeName(characteristic.key, devicePrefix)})bytes[0];`,

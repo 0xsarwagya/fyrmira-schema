@@ -1,25 +1,32 @@
 import { isDecoded } from "./c-codecs.ts";
 import type { ValueCharacteristic } from "./c-values.ts";
-import { formatMacroPrefix } from "./c-values.ts";
+import {
+  formatCommandMacro,
+  formatHexByte,
+  formatMacroPrefix,
+} from "./c-values.ts";
 import {
   findPresentationFormat,
+  isNotifiedOnChange,
   listEnvironmentalDescriptors,
 } from "./descriptors.ts";
 import {
   declareDescriptorStruct,
   declareFixedDescriptor,
+  declareSecretClearing,
   declareStoredValue,
   declareValueStruct,
   formatCString,
   formatDescriptorName,
   formatFunctionPrefix,
   formatGeneratedNote,
-  formatHexByte,
   formatSignature,
   isStoredForReads,
+  isWrittenSecret,
   listDecodeAndCallBack,
   listEncodeInto,
   listServiceCharacteristics,
+  listStoreChangedValue,
   listValueCharacteristics,
   splitUuid,
 } from "./gatt-shared.ts";
@@ -192,19 +199,19 @@ function declareSharedFunctions(
           ...declareValueStruct(deviceName),
           `static struct k_spinlock ${deviceName}_value_lock;`,
           "",
-          `static void ${deviceName}_store_value(struct ${deviceName}_value *value, const uint8_t *bytes, uint16_t length)`,
+          `static bool ${deviceName}_store_value(struct ${deviceName}_value *value, const uint8_t *bytes, uint16_t length)`,
           "{",
           `\tk_spinlock_key_t key = k_spin_lock(&${deviceName}_value_lock);`,
-          "\tmemcpy(value->bytes, bytes, length);",
-          "\tvalue->length = length;",
+          ...listStoreChangedValue(),
           `\tk_spin_unlock(&${deviceName}_value_lock, key);`,
+          "\treturn is_changed;",
           "}",
           "",
           `static ssize_t ${deviceName}_read_value(struct bt_conn *conn, const struct bt_gatt_attr *attr, void *buf, uint16_t len, uint16_t offset)`,
           "{",
           `\tconst struct ${deviceName}_value *value = attr->user_data;`,
           `\tk_spinlock_key_t key = k_spin_lock(&${deviceName}_value_lock);`,
-          "\tconst ssize_t read_length = bt_gatt_attr_read(conn, attr, buf, len, offset, value->bytes, value->length);",
+          "\tconst ssize_t read_length = value->is_set ? bt_gatt_attr_read(conn, attr, buf, len, offset, value->bytes, value->length) : BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);",
           `\tk_spin_unlock(&${deviceName}_value_lock, key);`,
           "\treturn read_length;",
           "}",
@@ -244,9 +251,11 @@ function declareWriteHandler(
   if (characteristic.kind === "command") {
     return [
       ...opening,
-      "\tARG_UNUSED(buf);",
-      "\tif (len > 1) {",
+      "\tif (len != 1) {",
       "\t\treturn BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);",
+      "\t}",
+      `\tif (*(const uint8_t *)buf != ${formatCommandMacro(deviceName)}) {`,
+      "\t\treturn BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);",
       "\t}",
       `\t${deviceName}_on_${characteristic.key}();`,
       "\treturn len;",
@@ -254,7 +263,7 @@ function declareWriteHandler(
       "",
     ];
   }
-  const { decode, callBack } = listDecodeAndCallBack(
+  const { decode, checkError, callBack } = listDecodeAndCallBack(
     characteristic,
     deviceName,
     "buf",
@@ -263,12 +272,13 @@ function declareWriteHandler(
   return [
     ...opening,
     ...decode,
+    ...checkError,
     ...(isStoredForReads(characteristic)
       ? [
           `\t${deviceName}_store_value(&${formatFunctionPrefix(characteristic, deviceName)}_value, buf, len);`,
         ]
       : []),
-    callBack,
+    ...callBack,
     "\treturn len;",
     "}",
     "",
@@ -307,6 +317,17 @@ function defineSet(characteristic: ValueCharacteristic, deviceName: string) {
   ];
 }
 
+function listStoreUnlessUnchanged(
+  characteristic: ValueCharacteristic,
+  deviceName: string
+) {
+  return [
+    `\tif (!${deviceName}_store_value(&${formatFunctionPrefix(characteristic, deviceName)}_value, bytes, (uint16_t)length)) {`,
+    "\t\treturn 0;",
+    "\t}",
+  ];
+}
+
 function defineNotify(
   characteristic: ValueCharacteristic,
   deviceName: string,
@@ -316,7 +337,9 @@ function defineNotify(
     formatSignature(characteristic, deviceName, "notify"),
     "{",
     ...listEncodeInto(characteristic, deviceName),
-    ...listStore(characteristic, deviceName),
+    ...(isNotifiedOnChange(characteristic)
+      ? listStoreUnlessUnchanged(characteristic, deviceName)
+      : listStore(characteristic, deviceName)),
     `\treturn bt_gatt_notify(NULL, ${valueAttribute}, bytes, (uint16_t)length);`,
     "}",
     "",
@@ -457,6 +480,9 @@ export function generateZephyrGatt(
     `#include "${deviceName}.h"`,
     "",
     ...declareSharedFunctions(characteristics, deviceName),
+    ...(characteristics.some(isWrittenSecret)
+      ? declareSecretClearing(deviceName)
+      : []),
     ...valueCharacteristics
       .filter(isStoredForReads)
       .flatMap((characteristic) =>

@@ -32,7 +32,6 @@
 #define INDOOR_CENTI_CELSIUS 2210
 #define REFUSED_INTERVAL_MS 50
 #define ACCEPTED_INTERVAL_MS 500
-#define RUN_COMMAND 0x01
 
 struct attribute {
 	uint16_t handle;
@@ -377,7 +376,9 @@ static void check_notification(void)
 static void check_security(void)
 {
 	const uint16_t factory_reset_handle = find_value_handle(STATION_FACTORY_RESET_UUID, 0);
-	const uint8_t run_command[] = { RUN_COMMAND };
+	const uint8_t run_command[] = { STATION_RUN_COMMAND };
+	const uint8_t other_byte[] = { STATION_RUN_COMMAND + 1 };
+	const uint8_t two_bytes[] = { STATION_RUN_COMMAND, STATION_RUN_COMMAND };
 	uint8_t expected[MAX_VALUE_BYTES];
 
 	write_attribute(factory_reset_handle, run_command, sizeof run_command);
@@ -387,6 +388,12 @@ static void check_security(void)
 		fail("pair with Just Works");
 	}
 	wait_for(&secured, "pair with Just Works");
+
+	write_attribute(factory_reset_handle, other_byte, sizeof other_byte);
+	expect(reply.error == BT_ATT_ERR_VALUE_NOT_ALLOWED, "a command write of another byte is refused");
+
+	write_attribute(factory_reset_handle, two_bytes, sizeof two_bytes);
+	expect(reply.error == BT_ATT_ERR_INVALID_ATTRIBUTE_LEN, "a command write of two bytes is refused");
 
 	write_attribute(factory_reset_handle, run_command, sizeof run_command);
 	expect(reply.error == 0, "the encrypted command runs after pairing");

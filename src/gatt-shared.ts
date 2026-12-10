@@ -2,12 +2,13 @@ import type { ValueCharacteristic } from "./c-values.ts";
 import {
   describeCValue,
   encodeRawBytes,
+  formatHexByte,
   formatMacroPrefix,
   formatTypeName,
 } from "./c-values.ts";
 import type { FixedDescriptor } from "./descriptors.ts";
 import type { Characteristic, DeviceSchema, Service } from "./value-types.ts";
-import { findMaxByteLength, hasFixedByteLength } from "./value-types.ts";
+import { findMaxByteLength } from "./value-types.ts";
 
 const UUID_GROUP_LENGTHS = [8, 4, 4, 4, 12];
 const HEX_PAIR_PATTERN = /../gu;
@@ -28,10 +29,6 @@ export function formatCString(text: string) {
     text
   );
   return `"${escaped}"`;
-}
-
-export function formatHexByte(byte: number) {
-  return `0x${byte.toString(16).padStart(2, "0")}`;
 }
 
 export function splitUuid(uuid: string) {
@@ -66,35 +63,31 @@ export function formatFunctionPrefix(
   return formatTypeName(characteristic.key, deviceName);
 }
 
-function formatInitialBytes(characteristic: ValueCharacteristic) {
-  if (
-    characteristic.kind !== "number" ||
-    characteristic.unknownRawValue === undefined
-  ) {
-    return "";
-  }
-  const bytes = encodeRawBytes(
-    characteristic.unknownRawValue,
-    characteristic.type
-  );
-  return ` = { ${bytes.map(formatHexByte).join(", ")} }`;
+function encodeUnknownValue(characteristic: ValueCharacteristic) {
+  return characteristic.kind === "number" &&
+    characteristic.unknownRawValue !== undefined
+    ? encodeRawBytes(characteristic.unknownRawValue, characteristic.type)
+    : undefined;
 }
 
-// A read before the firmware sets a value returns zeros, or the SIG's not-known value
+// A zero would read as a real measurement, so a value starts unset unless the SIG has a not-known value
 export function declareStoredValue(
   characteristic: ValueCharacteristic,
   deviceName: string
 ) {
   const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
   const macroPrefix = formatMacroPrefix(characteristic.key, deviceName);
-  const initialLength = hasFixedByteLength(characteristic)
-    ? `${macroPrefix}_MAX_BYTES`
-    : "0";
+  const unknownBytes = encodeUnknownValue(characteristic);
+  const initialBytes = unknownBytes
+    ? ` = { ${unknownBytes.map(formatHexByte).join(", ")} }`
+    : "";
   return [
-    `static uint8_t ${functionPrefix}_bytes[${macroPrefix}_MAX_BYTES]${formatInitialBytes(characteristic)};`,
+    `static uint8_t ${functionPrefix}_bytes[${macroPrefix}_MAX_BYTES]${initialBytes};`,
     `static struct ${deviceName}_value ${functionPrefix}_value = {`,
     `\t.bytes = ${functionPrefix}_bytes,`,
-    `\t.length = ${initialLength},`,
+    ...(unknownBytes
+      ? [`\t.length = ${macroPrefix}_MAX_BYTES,`, "\t.is_set = true,"]
+      : []),
     "};",
     "",
   ];
@@ -105,8 +98,19 @@ export function declareValueStruct(deviceName: string) {
     `struct ${deviceName}_value {`,
     "\tuint8_t *bytes;",
     "\tuint16_t length;",
+    "\tbool is_set;",
     "};",
     "",
+  ];
+}
+
+// The comparison and the copy happen under the caller's lock
+export function listStoreChangedValue() {
+  return [
+    "\tconst bool is_changed = !value->is_set || value->length != length || memcmp(value->bytes, bytes, length) != 0;",
+    "\tmemcpy(value->bytes, bytes, length);",
+    "\tvalue->length = length;",
+    "\tvalue->is_set = true;",
   ];
 }
 
@@ -179,7 +183,36 @@ export function formatSignature(
   return `int ${functionPrefix}_${action}(${parameters.join(", ")})`;
 }
 
-// The decode-then-callback body every stack's write handler shares
+export function isWrittenSecret(characteristic: Characteristic) {
+  return characteristic.kind === "text" && characteristic.isSecret;
+}
+
+// Volatile stores, so the compiler can't drop a clearing it sees no later read of
+export function declareSecretClearing(deviceName: string) {
+  return [
+    `static void ${deviceName}_clear_secret(void *bytes, size_t length)`,
+    "{",
+    "\tvolatile uint8_t *secret = bytes;",
+    "\twhile (length > 0) {",
+    "\t\tlength--;",
+    "\t\tsecret[length] = 0;",
+    "\t}",
+    "}",
+    "",
+  ];
+}
+
+export function listClearSecret(
+  characteristic: Characteristic,
+  deviceName: string,
+  bufferName: string
+) {
+  return isWrittenSecret(characteristic)
+    ? [`\t${deviceName}_clear_secret(${bufferName}, sizeof ${bufferName});`]
+    : [];
+}
+
+// The decode-then-callback body every stack's write handler shares; a secret's copy is cleared after the callback
 export function listDecodeAndCallBack(
   characteristic: ValueCharacteristic,
   deviceName: string,
@@ -192,11 +225,16 @@ export function listDecodeAndCallBack(
     decode: [
       ...cValue.locals.map((local) => `\t${local}`),
       `\tconst int error = ${functionPrefix}_decode(${bytesName}, ${lengthName}, ${cValue.decodeArguments.join(", ")});`,
+    ],
+    checkError: [
       "\tif (error != 0) {",
       `\t\treturn ${deviceName}_write_error(error);`,
       "\t}",
     ],
-    callBack: `\t${deviceName}_on_${characteristic.key}_write(${cValue.callbackArguments.join(", ")});`,
+    callBack: [
+      `\t${deviceName}_on_${characteristic.key}_write(${cValue.callbackArguments.join(", ")});`,
+      ...listClearSecret(characteristic, deviceName, cValue.decodeArguments[0]),
+    ],
   };
 }
 

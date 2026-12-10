@@ -70,7 +70,7 @@ The reserved names:
   - `heart_rate_measurement` and `body_sensor_location` (Heart Rate);
   - `temperature_measurement`, `temperature_type` and `measurement_interval` (Health Thermometer).
 
-  Each needs the access its service requires, such as `read` or `notify`, and allows only the access the SIG allows. Each format was checked against the SIG's GATT Specification Supplement. Heart Rate Measurement sends 8-bit beats per minute, without contact, energy or RR intervals; Temperature Measurement sends Celsius as a medfloat32 (`i32` hundredths in C), without a time stamp or type.
+  Each needs the access its service requires, such as `read` or `notify`, and allows only the access the SIG allows. Each format was checked against the SIG's GATT Specification Supplement. Heart Rate Measurement sends beats per minute in one byte up to 255 and in the 16-bit form above that, as the SIG asks, without contact, energy or RR intervals; Temperature Measurement sends Celsius as a medfloat32 (`i32` hundredths in C), without a time stamp or type.
 - `measurement: { application: outdoor, sampling: instantaneous }` tells apart Environmental Sensing values of the same kind, such as an outdoor and an indoor `temperature`. Each such repeat needs one, and no two may match. It becomes the ES Measurement descriptor (0x290C): `application` is one of the SIG's places, such as `indoor`, `outdoor`, `soil` or `water`, and `sampling`, `period`, `update_interval` (both in seconds) and `uncertainty` are optional. The SIG sets `uncertainty` as the maximum error in percent of the reported value, not in its unit, in steps of 0.5: a sensor good to ±0.5 °C at 25 °C has an uncertainty of 2.
 - `service: { uuid: "…" }` sets the UUID of the device's own service.
 - `services: { settings: { uuid: "…" } }` sets the UUID of another service of your own. A service without one gets a UUID derived from the device and service names.
@@ -101,9 +101,9 @@ Your firmware implements each `_on_` callback; the generated `_zephyr.c` or `_ni
 
 ### The header
 
-- Each value gets `_encode`, which writes its wire bytes and returns their length, and, when the app writes it, `_decode`, which checks the length and the limits and returns `-EMSGSIZE` or `-EINVAL` for a value the firmware must refuse. They are plain C11 with no packed structs, so they give the same bytes on any compiler and either byte order.
+- Each value gets `_encode`, which checks the limits, returns `-EINVAL` for a value outside them, and otherwise writes its wire bytes and returns their length, and, when the app writes it, `_decode`, which checks the length and the limits and returns `-EMSGSIZE` or `-EINVAL` for a value the firmware must refuse. The limits are the schema's: a struct field's range, an enum's last value, the named bits of flags, each item of an array or series. A SIG value's `_UNKNOWN` always passes. They are plain C11 with no packed structs, so they give the same bytes on any compiler and either byte order.
 - A struct becomes a C struct, an enum a C enum, flags a set of bit macros such as `STATION_STATUS_LOW_BATTERY` with `_ALL`, an array a C array with `_LENGTH` or `_MAX_LENGTH`, and a series a sequence, a pointer and a count, with `_INTERVAL_MS`.
-- Limits become macros, such as `STATION_INTERVAL_MIN` and `STATION_CALIBRATION_GAIN_MAX`, and a SIG value that can say "not known" gets `_UNKNOWN`, such as `STATION_TEMPERATURE_UNKNOWN` (0x8000).
+- Limits become macros, such as `STATION_INTERVAL_MIN` and `STATION_CALIBRATION_GAIN_MAX`, and a SIG value that can say "not known" gets `_UNKNOWN`, such as `STATION_TEMPERATURE_UNKNOWN` (0x8000). A command gets `STATION_RUN_COMMAND`, the one byte that runs it.
 - Each characteristic gets its GATT flags for the Bluetooth host, so its security is enforced by the stack and not only declared: `_ZEPHYR_PROPERTIES`, `_ZEPHYR_PERMISSIONS` and `_ZEPHYR_CCC_PERMISSIONS` for Zephyr, and `_NIMBLE_FLAGS` for NimBLE. A secured value that is notified or indicated also secures its subscription.
 
 ### The GATT tables
@@ -112,11 +112,13 @@ Your firmware implements each `_on_` callback; the generated `_zephyr.c` or `_ni
 
 Both tables:
 
-- keep the last value of each readable characteristic and serve reads from it;
+- keep the last value of each readable characteristic and serve reads from it, and answer a read with Unlikely Error until the firmware sets a value, so a phone never reads a zero as a measurement; a SIG value with a not-known value, such as Temperature, starts at it instead;
+- run a command only on a write of exactly `_RUN_COMMAND` (0x01), and refuse any other byte with Value Not Allowed and any other length with Invalid Attribute Value Length;
+- clear a secret's buffers once its `_on_` callback returns, so copy the text out, not the pointer;
 - decode each write, refuse a wrong length with Invalid Attribute Value Length and a value outside its limits with Value Not Allowed, and only then call your `_on_` callback;
 - notify or indicate each subscribed phone; on Zephyr, each phone gets its own indication, and `_indicate` returns `-EBUSY` while the last one waits for its confirmation;
 - add the User Description descriptor (0x2901) for a `description`, and the Presentation Format descriptor (0x2904) for a number, bool or string of your own, with its SIG unit when it has one, so generic apps such as nRF Connect show the value in its unit;
-- add the ES Measurement descriptor (0x290C) for a `measurement`, and the ES Trigger Setting descriptor (0x290D), set to notify when the value changes, for each Environmental Sensing value that is notified.
+- add the ES Measurement descriptor (0x290C) for a `measurement`, and the ES Trigger Setting descriptor (0x290D), set to notify when the value changes, for each Environmental Sensing value that is notified; its `_notify` keeps that promise, and returns 0 without notifying when the value is the one it last sent. The descriptor is read-only, which the ESS allows, so phones can't change the condition.
 
 [`examples/zephyr`](examples/zephyr) and [`examples/esp-idf`](examples/esp-idf) build `examples/station.yaml` for the nRF52840 DK on Zephyr and for the ESP32 on ESP-IDF, around one shared [`station_app.c`](examples/firmware/station_app.c).
 
@@ -199,7 +201,7 @@ Linting and formatting are [Ultracite](https://www.ultracite.ai/) on Biome; `npm
 
 The tests compile a C program against a generated header with `-Wall -Wextra -Werror -pedantic` and check that the C codecs and the TypeScript client agree byte for byte, both ways, for every kind of value. CI also compiles the headers and clients generated from both examples, and builds `examples/station.yaml` into a real app on Zephyr v4.5.0 for the nRF52840 DK and on ESP-IDF v5.5.6 and v6.1.1 for the ESP32.
 
-CI then runs the Zephyr tables. It builds the station for BabbleSim's simulated nRF52, with Zephyr's own Bluetooth stack, and a second simulated device, [`test/bsim`](test/bsim/src/main.c), that connects over the simulated radio and uses the tables as a phone would: it reads SIG and custom values, tells the two temperatures apart by their ES Measurement, writes and reads back, has bad writes refused with the right ATT error, subscribes and receives a notification, and pairs to unlock an encrypted command, while an authenticated subscription stays refused over Just Works. The NimBLE tables are built, not run.
+CI then runs the Zephyr tables. It builds the station for BabbleSim's simulated nRF52, with Zephyr's own Bluetooth stack, and a second simulated device, [`test/bsim`](test/bsim/src/main.c), that connects over the simulated radio and uses the tables as a phone would: it reads SIG and custom values, tells the two temperatures apart by their ES Measurement, writes and reads back, has bad writes refused with the right ATT error, including a command write of the wrong byte or length, subscribes and receives a notification, and pairs to unlock an encrypted command, while an authenticated subscription stays refused over Just Works. The NimBLE tables are built, not run.
 
 To build an example yourself, generate its files first:
 

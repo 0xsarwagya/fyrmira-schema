@@ -534,6 +534,15 @@ static void encode_vectors(void)
 \tprint_bytes("mode", bytes, vectors_mode_encode(bytes, VECTORS_MODE_BOOST));
 \tconst int16_t samples[] = { 2100, -50 };
 \tprint_bytes("samples", bytes, vectors_samples_encode(bytes, 7, samples, 2));
+\tconst struct vectors_sample loud_sample = { .x = 0, .moving = false, .gain = 11.0f, .count = 0 };
+\tprintf("refused_sample %d\\n", vectors_sample_encode(bytes, &loud_sample));
+\tprintf("refused_level %d\\n", vectors_level_encode(bytes, 8501));
+\tprintf("refused_status %d\\n", vectors_status_encode(bytes, 0x0200));
+\tconst int16_t hot_thresholds[VECTORS_THRESHOLDS_LENGTH] = { -4000, 0, 8501 };
+\tprintf("refused_thresholds %d\\n", vectors_thresholds_encode(bytes, hot_thresholds));
+\tconst uint8_t full_schedule[] = { 0, 101 };
+\tprintf("refused_schedule %d\\n", vectors_schedule_encode(bytes, full_schedule, 2));
+\tprintf("refused_mode %d\\n", vectors_mode_encode(bytes, (enum vectors_mode)3));
 }
 
 static int reencode(const char *key, const uint8_t *received, size_t length, uint8_t *bytes)
@@ -724,6 +733,21 @@ test("the client decodes a series the firmware encodes", async () => {
   );
   assert.deepEqual(series, { sequence: 7, samples: [21, -0.5] });
 });
+
+const EINVAL = 22;
+
+for (const key of [
+  "sample",
+  "level",
+  "status",
+  "thresholds",
+  "schedule",
+  "mode",
+]) {
+  test(`the firmware refuses to encode a ${key} outside the schema`, async () => {
+    assert.deepEqual(await encodeWithFirmware(`refused_${key}`), [-EINVAL]);
+  });
+}
 
 test("the firmware refuses a struct field above its max", async () => {
   const bytes = await encodeWithFirmware("sample");
@@ -1024,6 +1048,20 @@ test("a sensing value that is only read has no ES Trigger Setting descriptor", (
   );
 });
 
+test("Zephyr skips a sensing notification that repeats the last value", () => {
+  assert.match(
+    readSensingFileEndingWith("_zephyr.c"),
+    /if \(!sensing_store_value\(&sensing_outdoor_value, bytes, \(uint16_t\)length\)\) \{\n\t\treturn 0;\n\t\}\n\treturn bt_gatt_notify/u
+  );
+});
+
+test("NimBLE skips a sensing notification that repeats the last value", () => {
+  assert.match(
+    readSensingFileEndingWith("_nimble.c"),
+    /if \(!sensing_store_value\(&sensing_outdoor_value, bytes, \(uint16_t\)length\)\) \{\n\t\treturn 0;\n\t\}\n\tble_gatts_chr_updated/u
+  );
+});
+
 test("NimBLE carries the ES Measurement descriptor", () => {
   assert.match(
     readSensingFileEndingWith("_nimble.c"),
@@ -1070,6 +1108,9 @@ sensor_location: { standard: body_sensor_location, access: [read] }
 body_temperature: { standard: temperature_measurement, access: [indicate] }
 temperature_kind: { standard: temperature_type, access: [read] }
 measurement_period: { standard: measurement_interval, access: [read, indicate] }
+room_temperature: { standard: temperature, access: [read] }
+reset: { type: command, access: [write] }
+pin: { type: secret, max: 8, access: [write] }
 `;
 
 function compileHealth() {
@@ -1109,6 +1150,9 @@ int main(void)
 \tprint_bytes(bytes, health_body_temperature_encode(bytes, 3650));
 \tprint_bytes(bytes, health_pulse_encode(bytes, 72));
 \tprintf("%d\\n", health_body_temperature_encode(bytes, HEALTH_BODY_TEMPERATURE_MAX + 1));
+\tprint_bytes(bytes, health_pulse_encode(bytes, 300));
+\tprint_bytes(bytes, health_room_temperature_encode(bytes, HEALTH_ROOM_TEMPERATURE_UNKNOWN));
+\tprintf("%d\\n", health_temperature_kind_encode(bytes, (enum health_temperature_kind)0));
 \treturn 0;
 }
 `;
@@ -1176,6 +1220,94 @@ test("the client reads the heart rate the firmware notifies after its flags", as
   const health = await loadHealthClient(await readFirmwareBytes(1));
   const bpm = await new Promise((resolve) => health.pulse.subscribe(resolve));
   assert.equal(bpm, 72);
+});
+
+test("the firmware sends a heart rate above 255 bpm in the 16-bit form", async () => {
+  assert.deepEqual(await readFirmwareBytes(3), [0x01, 0x2c, 0x01]);
+});
+
+test("the client reads a heart rate the firmware sends in the 16-bit form", async () => {
+  const health = await loadHealthClient(await readFirmwareBytes(3));
+  const bpm = await new Promise((resolve) => health.pulse.subscribe(resolve));
+  assert.equal(bpm, 300);
+});
+
+test("the firmware encodes the SIG's not-known temperature despite its minimum", async () => {
+  assert.deepEqual(await readFirmwareBytes(4), [0x00, 0x80]);
+});
+
+test("the firmware refuses a SIG enum code below the SIG's first", async () => {
+  assert.equal(await readHealthLine(5), "-22");
+});
+
+function readHealthFileEndingWith(suffix: string) {
+  return (
+    compileHealth().files.find((file) => file.path.endsWith(suffix))
+      ?.contents ?? ""
+  );
+}
+
+test("Zephyr refuses a command write other than the run byte", () => {
+  assert.match(
+    readHealthFileEndingWith("_zephyr.c"),
+    /if \(\*\(const uint8_t \*\)buf != HEALTH_RUN_COMMAND\) \{\n\t\treturn BT_GATT_ERR\(BT_ATT_ERR_VALUE_NOT_ALLOWED\);/u
+  );
+});
+
+test("Zephyr refuses a command write that is not one byte", () => {
+  assert.match(
+    readHealthFileEndingWith("_zephyr.c"),
+    /if \(len != 1\) \{\n\t\treturn BT_GATT_ERR\(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN\);/u
+  );
+});
+
+test("NimBLE refuses a command write other than the run byte", () => {
+  assert.match(
+    readHealthFileEndingWith("_nimble.c"),
+    /if \(command != HEALTH_RUN_COMMAND\) \{\n\t\treturn BLE_ATT_ERR_VALUE_NOT_ALLOWED;/u
+  );
+});
+
+test("Zephyr clears a secret once its callback returns", () => {
+  assert.match(
+    readHealthFileEndingWith("_zephyr.c"),
+    /health_on_pin_write\(pin\);\n\thealth_clear_secret\(pin, sizeof pin\);/u
+  );
+});
+
+test("NimBLE clears its copy of a secret's bytes after decoding", () => {
+  assert.match(
+    readHealthFileEndingWith("_nimble.c"),
+    /health_pin_decode\(bytes, length, pin\);\n\thealth_clear_secret\(bytes, sizeof bytes\);/u
+  );
+});
+
+test("a SIG value with a not-known value starts set to it", () => {
+  assert.match(
+    readHealthFileEndingWith("_zephyr.c"),
+    /health_room_temperature_value = \{\n\t\.bytes = health_room_temperature_bytes,\n\t\.length = HEALTH_ROOM_TEMPERATURE_MAX_BYTES,\n\t\.is_set = true,\n\};/u
+  );
+});
+
+test("a value without a not-known value starts unset", () => {
+  assert.match(
+    readHealthFileEndingWith("_zephyr.c"),
+    /health_sensor_location_value = \{\n\t\.bytes = health_sensor_location_bytes,\n\};/u
+  );
+});
+
+test("Zephyr answers a read of an unset value with Unlikely Error", () => {
+  assert.match(
+    readHealthFileEndingWith("_zephyr.c"),
+    /value->is_set \? bt_gatt_attr_read\([^)]+\) : BT_GATT_ERR\(BT_ATT_ERR_UNLIKELY\)/u
+  );
+});
+
+test("NimBLE answers a read of an unset value with Unlikely Error", () => {
+  assert.match(
+    readHealthFileEndingWith("_nimble.c"),
+    /if \(!is_set\) \{\n\t\treturn BLE_ATT_ERR_UNLIKELY;/u
+  );
 });
 
 test("a SIG enum that starts above 0 keeps the SIG's codes in C", () => {

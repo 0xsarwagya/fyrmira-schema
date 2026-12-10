@@ -248,13 +248,17 @@ export function describeMeasurement(measurement: Measurement) {
     .replaceAll("_", " ");
 }
 
-// Environmental Sensing needs an ES Trigger Setting on each notified value: the firmware notifies when it changes
+// Its ES Trigger Setting says value changed, so the glue skips a notification that repeats the last value
+export function isNotifiedOnChange(characteristic: Characteristic) {
+  return (
+    characteristic.serviceName === ENVIRONMENTAL_SENSING &&
+    characteristic.access.includes("notify")
+  );
+}
+
 export function listEnvironmentalDescriptors(
   characteristic: Characteristic
 ): FixedDescriptor[] {
-  const isNotifiedSensing =
-    characteristic.serviceName === ENVIRONMENTAL_SENSING &&
-    characteristic.access.includes("notify");
   return [
     ...(characteristic.measurement
       ? [
@@ -265,7 +269,7 @@ export function listEnvironmentalDescriptors(
           },
         ]
       : []),
-    ...(isNotifiedSensing
+    ...(isNotifiedOnChange(characteristic)
       ? [
           {
             name: "trigger_setting",

@@ -1,10 +1,11 @@
 import { isDecoded } from "./c-codecs.ts";
 import type { ValueCharacteristic } from "./c-values.ts";
-import { formatMacroPrefix } from "./c-values.ts";
+import { formatCommandMacro, formatMacroPrefix } from "./c-values.ts";
 import type { FixedDescriptor } from "./descriptors.ts";
 import {
   encodePresentationFormat,
   findPresentationFormat,
+  isNotifiedOnChange,
   listEnvironmentalDescriptors,
   PRESENTATION_FORMAT_UUID,
   USER_DESCRIPTION_UUID,
@@ -12,6 +13,7 @@ import {
 import {
   declareDescriptorStruct,
   declareFixedDescriptor,
+  declareSecretClearing,
   declareStoredValue,
   declareValueStruct,
   findLongestByteLength,
@@ -20,9 +22,12 @@ import {
   formatFunctionPrefix,
   formatGeneratedNote,
   formatSignature,
+  isWrittenSecret,
+  listClearSecret,
   listDecodeAndCallBack,
   listEncodeInto,
   listServiceCharacteristics,
+  listStoreChangedValue,
   listUuidBytesLittleEndian,
   listValueCharacteristics,
 } from "./gatt-shared.ts";
@@ -170,21 +175,25 @@ function declareSharedFunctions(
           ...declareValueStruct(deviceName),
           `#define ${deviceName.toUpperCase()}_LONGEST_STORED_VALUE ${findLongestByteLength(storedCharacteristics)}`,
           "",
-          `static void ${deviceName}_store_value(struct ${deviceName}_value *value, const uint8_t *bytes, uint16_t length)`,
+          `static bool ${deviceName}_store_value(struct ${deviceName}_value *value, const uint8_t *bytes, uint16_t length)`,
           "{",
           "\tconst uint32_t context = ble_npl_hw_enter_critical();",
-          "\tmemcpy(value->bytes, bytes, length);",
-          "\tvalue->length = length;",
+          ...listStoreChangedValue(),
           "\tble_npl_hw_exit_critical(context);",
+          "\treturn is_changed;",
           "}",
           "",
           `static int ${deviceName}_append_value(struct os_mbuf *om, const struct ${deviceName}_value *value)`,
           "{",
           `\tuint8_t bytes[${deviceName.toUpperCase()}_LONGEST_STORED_VALUE];`,
           "\tconst uint32_t context = ble_npl_hw_enter_critical();",
+          "\tconst bool is_set = value->is_set;",
           "\tconst uint16_t length = value->length;",
           "\tmemcpy(bytes, value->bytes, length);",
           "\tble_npl_hw_exit_critical(context);",
+          "\tif (!is_set) {",
+          "\t\treturn BLE_ATT_ERR_UNLIKELY;",
+          "\t}",
           "\treturn os_mbuf_append(om, bytes, length) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;",
           "}",
           "",
@@ -270,8 +279,13 @@ function declareAccess(characteristic: Characteristic, deviceName: string) {
   if (characteristic.kind === "command") {
     return [
       ...opening,
-      "\tif (OS_MBUF_PKTLEN(ctxt->om) > 1) {",
+      "\tuint8_t command;",
+      "\tuint16_t length;",
+      "\tif (ble_hs_mbuf_to_flat(ctxt->om, &command, sizeof command, &length) != 0 || length != sizeof command) {",
       "\t\treturn BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;",
+      "\t}",
+      `\tif (command != ${formatCommandMacro(deviceName)}) {`,
+      "\t\treturn BLE_ATT_ERR_VALUE_NOT_ALLOWED;",
       "\t}",
       `\t${deviceName}_on_${characteristic.key}();`,
       "\treturn 0;",
@@ -281,11 +295,16 @@ function declareAccess(characteristic: Characteristic, deviceName: string) {
   }
   const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
   const macroPrefix = formatMacroPrefix(characteristic.key, deviceName);
-  const { decode, callBack } = listDecodeAndCallBack(
+  const { decode, checkError, callBack } = listDecodeAndCallBack(
     characteristic,
     deviceName,
     "bytes",
     "length"
+  );
+  const clearReceivedBytes = listClearSecret(
+    characteristic,
+    deviceName,
+    "bytes"
   );
   return [
     ...opening,
@@ -299,15 +318,18 @@ function declareAccess(characteristic: Characteristic, deviceName: string) {
     `\tuint8_t bytes[${macroPrefix}_MAX_BYTES];`,
     "\tuint16_t length;",
     "\tif (ble_hs_mbuf_to_flat(ctxt->om, bytes, sizeof bytes, &length) != 0) {",
+    ...clearReceivedBytes.map((line) => `\t${line}`),
     "\t\treturn BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;",
     "\t}",
     ...decode,
+    ...clearReceivedBytes,
+    ...checkError,
     ...(isStored(characteristic)
       ? [
           `\t${deviceName}_store_value(&${functionPrefix}_value, bytes, length);`,
         ]
       : []),
-    callBack,
+    ...callBack,
     "\treturn 0;",
     "}",
     "",
@@ -336,6 +358,19 @@ function defineSet(characteristic: ValueCharacteristic, deviceName: string) {
   ];
 }
 
+function listEncodeAndStoreUnlessUnchanged(
+  characteristic: ValueCharacteristic,
+  deviceName: string
+) {
+  const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
+  return [
+    ...listEncodeInto(characteristic, deviceName),
+    `\tif (!${deviceName}_store_value(&${functionPrefix}_value, bytes, (uint16_t)length)) {`,
+    "\t\treturn 0;",
+    "\t}",
+  ];
+}
+
 // NimBLE notifies or indicates each subscribed app with the stored value
 function definePush(
   characteristic: ValueCharacteristic,
@@ -343,10 +378,14 @@ function definePush(
   action: string
 ) {
   const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
+  const isSkippedWhenUnchanged =
+    action === "notify" && isNotifiedOnChange(characteristic);
   return [
     formatSignature(characteristic, deviceName, action),
     "{",
-    ...listEncodeAndStore(characteristic, deviceName),
+    ...(isSkippedWhenUnchanged
+      ? listEncodeAndStoreUnlessUnchanged(characteristic, deviceName)
+      : listEncodeAndStore(characteristic, deviceName)),
     `\tble_gatts_chr_updated(${functionPrefix}_handle);`,
     "\treturn 0;",
     "}",
@@ -390,6 +429,9 @@ export function generateNimbleGatt(
     `#include "${deviceName}.h"`,
     "",
     ...declareSharedFunctions(characteristics, deviceName),
+    ...(characteristics.some(isWrittenSecret)
+      ? declareSecretClearing(deviceName)
+      : []),
     ...characteristics.flatMap((characteristic) =>
       declareCharacteristicState(characteristic, deviceName)
     ),

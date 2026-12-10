@@ -266,6 +266,19 @@ function listNumberDecode(characteristic: NumberCharacteristic) {
   ];
 }
 
+// The flags say whether the value follows as one byte or in its full type
+function listNarrowFormDecode(
+  characteristic: NumberCharacteristic,
+  wideFormatFlag: number
+) {
+  const offset = findPrefixByteLength(characteristic);
+  return [
+    `  const isWideFormat = view.byteLength > 0 && (view.getUint8(0) & ${wideFormatFlag}) !== 0`,
+    `  assertByteLength('${characteristic.key}', view, isWideFormat ? ${findMaxByteLength(characteristic)} : ${offset + 1})`,
+    `  return isWideFormat ? ${formatNumberDecode(characteristic, offset)} : ${formatUnitConversion(characteristic, `view.getUint8(${offset})`)}`,
+  ];
+}
+
 function formatFlagValue(bitIndex: number) {
   return `0x${(2 ** bitIndex).toString(16)}`;
 }
@@ -322,6 +335,12 @@ function listDecode(characteristic: ValueCharacteristic, deviceName: string) {
   const lengthCheck = `  assertByteLength('${characteristic.key}', view, ${findMaxByteLength(characteristic)})`;
   if (characteristic.kind === "struct") {
     return [lengthCheck, ...listStructDecode(characteristic)];
+  }
+  if (
+    characteristic.kind === "number" &&
+    characteristic.wideFormatFlag !== undefined
+  ) {
+    return listNarrowFormDecode(characteristic, characteristic.wideFormatFlag);
   }
   if (characteristic.kind === "number") {
     return [lengthCheck, ...listNumberDecode(characteristic)];

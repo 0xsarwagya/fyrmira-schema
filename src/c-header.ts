@@ -7,6 +7,7 @@ import {
 import {
   describeCValue,
   formatCNumber,
+  formatCommandMacro,
   formatMacroPrefix,
   formatTypeName,
 } from "./c-values.ts";
@@ -42,8 +43,14 @@ const SERIES_NOTE =
   "/* A series' sequence is how many samples the device sent before this notification's first one, so the app can place samples in time and spot lost ones */";
 const GLUE_NOTE = [
   "/* The generated _zephyr.c or _nimble.c implements _set, _notify and _indicate, which return 0 or a negative errno;",
-  " * your firmware implements each _on_ callback. Zephyr's _notify and _indicate return -ENOTCONN when no app is subscribed. */",
+  " * your firmware implements each _on_ callback. Zephyr's _notify and _indicate return -ENOTCONN when no app is subscribed.",
+  " * A read fails with Unlikely Error until the firmware sets the value, unless the SIG defines a not-known value to start from.",
+  " * An Environmental Sensing _notify returns 0 without notifying when the value is the one it last sent.",
+  " * A secret's buffer is cleared once its _on_ callback returns, so copy the text, not the pointer. */",
 ];
+const RUN_COMMAND_NOTE =
+  "/* A command runs on a write of exactly this byte; any other write is refused */";
+const RUN_COMMAND_BYTE = "0x01";
 const BITS_PER_HEX_DIGIT = 4;
 const BITS_PER_BYTE = 8;
 
@@ -355,6 +362,13 @@ export function generateCHeader(schema: DeviceSchema, schemaFileName: string) {
     "",
     ...services.flatMap((service) => declareService(service, deviceName)),
     "",
+    ...(characteristics.some(({ kind }) => kind === "command")
+      ? [
+          RUN_COMMAND_NOTE,
+          `#define ${formatCommandMacro(deviceName)} ${RUN_COMMAND_BYTE}`,
+          "",
+        ]
+      : []),
     ...(hasFloat ? [FLOAT_LAYOUT_CHECK, ""] : []),
     ...declareByteHelpers(listCodedNumberTypes(characteristics), deviceName),
     GATT_FLAGS_NOTE,
