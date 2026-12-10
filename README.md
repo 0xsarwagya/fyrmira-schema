@@ -122,7 +122,7 @@ Both tables:
 - add the User Description descriptor (0x2901) for a `description`, and the Presentation Format descriptor (0x2904) for a number, bool or string of your own, with its SIG unit when it has one, so generic apps such as nRF Connect show the value in its unit;
 - add the ES Measurement descriptor (0x290C) for a `measurement`, and the ES Trigger Setting descriptor (0x290D), set to notify when the value changes, for each Environmental Sensing value that is notified; its `_notify` keeps that promise, and returns 0 without notifying when the value is the one it last sent. The descriptor is read-only, which the ESS allows, so phones can't change the condition.
 
-[`examples/zephyr`](examples/zephyr) and [`examples/esp-idf`](examples/esp-idf) build `examples/station.yaml` for the nRF52840 DK on Zephyr and for the ESP32 on ESP-IDF, around one shared [`station_app.c`](examples/firmware/station_app.c).
+[`examples/zephyr`](examples/zephyr) and [`examples/esp-idf`](examples/esp-idf) build `examples/station.yaml` for the nRF52840, nRF5340 and nRF54L15 DKs on Zephyr and for the ESP32 on ESP-IDF, around one shared [`station_app.c`](examples/firmware/station_app.c).
 
 ### The client
 
@@ -201,15 +201,16 @@ npm test
 
 Linting and formatting are [Ultracite](https://www.ultracite.ai/) on Biome; `npm run lint:fix` applies them. `fyrmira.schema.json` is generated from the compiler's own rules: after changing what a schema may contain, run `npm run json-schema`, or a test fails.
 
-The tests compile a C program against a generated header with `-Wall -Wextra -Werror -pedantic` and check that the C codecs and the TypeScript client agree byte for byte, both ways, for every kind of value. CI also compiles the headers and clients generated from both examples, and builds `examples/station.yaml` into a real app on Zephyr v4.5.0 for the nRF52840 DK and on ESP-IDF v5.5.6 and v6.1.1 for the ESP32.
+The tests compile a C program against a generated header with `-Wall -Wextra -Werror -pedantic` and check that the C codecs and the TypeScript client agree byte for byte, both ways, for every kind of value. CI also compiles the headers and clients generated from both examples, and builds `examples/station.yaml` into a real app on Zephyr v4.5.0 for the nRF52840, nRF5340 and nRF54L15 DKs and on ESP-IDF v5.5.6 and v6.1.1 for the ESP32.
 
-CI then runs the Zephyr tables. It builds the station for BabbleSim's simulated nRF52, with Zephyr's own Bluetooth stack, and a second simulated device, [`test/bsim`](test/bsim/src/main.c), that connects over the simulated radio and uses the tables as a phone would: it reads SIG and custom values, tells the two temperatures apart by their ES Measurement, writes and reads back, has bad writes refused with the right ATT error, including a confirmed factory reset written before any challenge, with a wrong or used challenge, or with the wrong length, subscribes and receives a notification, and pairs to unlock an encrypted command, while an authenticated subscription stays refused over Just Works. The NimBLE tables are built, not run.
+CI then runs the Zephyr tables. It builds the station for BabbleSim's simulated nRF52, nRF5340 and nRF54L15, with Zephyr's own Bluetooth stack, and a second simulated device, an nRF52, [`test/bsim`](test/bsim/src/main.c), that connects over the simulated radio and uses the tables as a phone would: it reads SIG and custom values, tells the two temperatures apart by their ES Measurement, writes and reads back, has bad writes refused with the right ATT error, including a confirmed factory reset written before any challenge, with a wrong or used challenge, or with the wrong length, subscribes and receives a notification, and pairs to unlock an encrypted command, while an authenticated subscription stays refused over Just Works. The NimBLE tables are built, not run.
 
 To build an example yourself, generate its files first:
 
 ```sh
 node src/cli.ts examples/station.yaml --out examples/generated
 west build -b nrf52840dk/nrf52840 examples/zephyr   # in a Zephyr workspace
+west build --sysbuild -b nrf5340dk/nrf5340/cpuapp examples/zephyr   # adds the network core's Bluetooth controller
 idf.py -C examples/esp-idf build                     # with ESP-IDF's environment loaded
 ```
 
