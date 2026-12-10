@@ -8,6 +8,7 @@ import {
   readUuid,
   reportUnknownFields,
 } from "./characteristic-reader.ts";
+import { MEASUREMENT_APPLICATIONS } from "./descriptors.ts";
 import { formatUuid, toCamelCase, toPascalCase } from "./names.ts";
 import {
   ENVIRONMENTAL_SENSING,
@@ -163,6 +164,23 @@ function findReusedUuids(
     });
 }
 
+const SUGGESTED_APPLICATIONS = [
+  "outdoor",
+  "indoor",
+  ...MEASUREMENT_APPLICATIONS.filter(
+    (application) => application !== "unspecified"
+  ),
+];
+
+function findUnusedApplication(instances: Characteristic[]) {
+  const usedApplications = new Set(
+    instances.map((instance) => instance.measurement?.application)
+  );
+  return SUGGESTED_APPLICATIONS.find(
+    (application) => !usedApplications.has(application)
+  );
+}
+
 function describeRepeatedStandard(
   characteristic: Characteristic,
   earlierInstances: Characteristic[]
@@ -172,11 +190,10 @@ function describeRepeatedStandard(
   if (characteristic.serviceName !== ENVIRONMENTAL_SENSING) {
     return `${characteristic.key} and ${first.key} are both the SIG's ${title}; a device has one of each`;
   }
-  const unmeasured = [...earlierInstances, characteristic].find(
-    (instance) => !instance.measurement
-  );
+  const instances = [...earlierInstances, characteristic];
+  const unmeasured = instances.find((instance) => !instance.measurement);
   if (unmeasured) {
-    return `${characteristic.key} and ${first.key} are both the SIG's ${title}, so ${unmeasured.key} needs a measurement that tells them apart, such as measurement: { application: outdoor }`;
+    return `${characteristic.key} and ${first.key} are both the SIG's ${title}, so ${unmeasured.key} needs a measurement that tells them apart, such as measurement: { application: ${findUnusedApplication(instances)} }`;
   }
   const twin = earlierInstances.find(
     (instance) =>

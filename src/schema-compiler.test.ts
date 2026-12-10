@@ -971,6 +971,14 @@ test("a repeated SIG sensing value without a measurement is refused", () => {
   );
 });
 
+test("a missing measurement is suggested with an application not yet used", () => {
+  const source = `${SENSING_SCHEMA}attic: { standard: temperature, access: [read] }`;
+  assert.match(
+    compileSensing(source).problems[0].message,
+    /such as measurement: \{ application: air \}/u
+  );
+});
+
 test("a repeated SIG sensing value with the same measurement is refused", () => {
   const source = `${SENSING_SCHEMA}porch: { standard: temperature, access: [read], measurement: { application: outdoor, sampling: instantaneous, uncertainty: 1.5 } }`;
   assert.match(
