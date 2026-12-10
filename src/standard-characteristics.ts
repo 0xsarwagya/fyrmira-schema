@@ -1,4 +1,4 @@
-import type { Access, LimitedNumber } from "./value-types.ts";
+import type { Access, LimitedNumber, NumberFraming } from "./value-types.ts";
 
 // UUIDs and formats from the Bluetooth SIG's assigned numbers and GATT Specification Supplement
 interface StandardService {
@@ -7,12 +7,13 @@ interface StandardService {
 }
 
 type StandardValue =
-  | ({ kind: "number" } & LimitedNumber)
-  | { kind: "enum"; values: string[] }
+  | ({ kind: "number" } & LimitedNumber & NumberFraming)
+  | { kind: "enum"; values: string[]; firstCode?: number }
   | { kind: "text" };
 
 export interface StandardCharacteristic {
   allowedAccess: readonly Access[];
+  requiredAccess: readonly Access[];
   serviceName: string;
   shortUuid: number;
   title: string;
@@ -29,21 +30,42 @@ export const STANDARD_SERVICES = new Map<string, StandardService>(
       title: "Environmental Sensing",
       shortUuid: 0x181a,
     },
+    tx_power: { title: "Tx Power", shortUuid: 0x1804 },
+    immediate_alert: { title: "Immediate Alert", shortUuid: 0x1802 },
+    link_loss: { title: "Link Loss", shortUuid: 0x1803 },
+    heart_rate: { title: "Heart Rate", shortUuid: 0x180d },
+    health_thermometer: { title: "Health Thermometer", shortUuid: 0x1809 },
   })
 );
+
+// The one SIG service where a characteristic can repeat, told apart by an ES Measurement descriptor
+export const ENVIRONMENTAL_SENSING = "environmental_sensing";
+
+const READ: readonly Access[] = ["read"];
+const MEASUREMENT_ACCESS: readonly Access[] = ["read", "notify"];
 
 const DEVICE_INFORMATION_STRING = {
   serviceName: "device_information",
   value: { kind: "text" },
-  allowedAccess: ["read"],
+  allowedAccess: READ,
+  requiredAccess: READ,
 } as const;
-
-const MEASUREMENT_ACCESS: readonly Access[] = ["read", "notify"];
 
 const ENVIRONMENTAL_MEASUREMENT = {
-  serviceName: "environmental_sensing",
+  serviceName: ENVIRONMENTAL_SENSING,
   allowedAccess: MEASUREMENT_ACCESS,
+  requiredAccess: READ,
 } as const;
+
+const ALERT_LEVELS: StandardValue = {
+  kind: "enum",
+  values: ["no_alert", "mild_alert", "high_alert"],
+};
+
+// A medfloat32 mantissa is 24 bits; the values at both ends mean NaN, infinity and not at this resolution
+const MEDICAL_FLOAT_MANTISSA_LIMIT = 0x7f_ff_fd;
+const HUNDREDTHS = 100;
+const NO_FLAGS = 0x00;
 
 const WHOLE_DEGREES_CELSIUS = {
   kind: "number",
@@ -83,11 +105,11 @@ export const STANDARD_CHARACTERISTICS = new Map<string, StandardCharacteristic>(
         maximum: 100,
       },
       allowedAccess: MEASUREMENT_ACCESS,
+      requiredAccess: READ,
     },
     temperature: {
       title: "Temperature",
       shortUuid: 0x2a6e,
-      serviceName: "environmental_sensing",
       value: {
         kind: "number",
         type: "i16",
@@ -97,12 +119,11 @@ export const STANDARD_CHARACTERISTICS = new Map<string, StandardCharacteristic>(
         maximum: 327.67,
         unknownRawValue: -0x8000,
       },
-      allowedAccess: MEASUREMENT_ACCESS,
+      ...ENVIRONMENTAL_MEASUREMENT,
     },
     humidity: {
       title: "Humidity",
       shortUuid: 0x2a6f,
-      serviceName: "environmental_sensing",
       value: {
         kind: "number",
         type: "u16",
@@ -112,14 +133,13 @@ export const STANDARD_CHARACTERISTICS = new Map<string, StandardCharacteristic>(
         maximum: 100,
         unknownRawValue: 0xffff,
       },
-      allowedAccess: MEASUREMENT_ACCESS,
+      ...ENVIRONMENTAL_MEASUREMENT,
     },
     pressure: {
       title: "Pressure",
       shortUuid: 0x2a6d,
-      serviceName: "environmental_sensing",
       value: { kind: "number", type: "u32", scale: 0.1, unit: "Pa" },
-      allowedAccess: MEASUREMENT_ACCESS,
+      ...ENVIRONMENTAL_MEASUREMENT,
     },
     dew_point: {
       title: "Dew Point",
@@ -242,6 +262,117 @@ export const STANDARD_CHARACTERISTICS = new Map<string, StandardCharacteristic>(
       title: "Software Revision String",
       shortUuid: 0x2a28,
       ...DEVICE_INFORMATION_STRING,
+    },
+    tx_power_level: {
+      title: "Tx Power Level",
+      shortUuid: 0x2a07,
+      serviceName: "tx_power",
+      value: {
+        kind: "number",
+        type: "i8",
+        scale: 1,
+        unit: "dB",
+        minimum: -100,
+        maximum: 20,
+      },
+      allowedAccess: READ,
+      requiredAccess: READ,
+    },
+    immediate_alert_level: {
+      title: "Alert Level",
+      shortUuid: 0x2a06,
+      serviceName: "immediate_alert",
+      value: ALERT_LEVELS,
+      allowedAccess: ["write_without_response"],
+      requiredAccess: ["write_without_response"],
+    },
+    link_loss_alert_level: {
+      title: "Alert Level",
+      shortUuid: 0x2a06,
+      serviceName: "link_loss",
+      value: ALERT_LEVELS,
+      allowedAccess: ["read", "write"],
+      requiredAccess: ["read", "write"],
+    },
+    heart_rate_measurement: {
+      title: "Heart Rate Measurement",
+      shortUuid: 0x2a37,
+      serviceName: "heart_rate",
+      value: {
+        kind: "number",
+        type: "u8",
+        scale: 1,
+        unit: "bpm",
+        prefix: [NO_FLAGS],
+      },
+      allowedAccess: ["notify"],
+      requiredAccess: ["notify"],
+    },
+    body_sensor_location: {
+      title: "Body Sensor Location",
+      shortUuid: 0x2a38,
+      serviceName: "heart_rate",
+      value: {
+        kind: "enum",
+        values: [
+          "other",
+          "chest",
+          "wrist",
+          "finger",
+          "hand",
+          "ear_lobe",
+          "foot",
+        ],
+      },
+      allowedAccess: READ,
+      requiredAccess: READ,
+    },
+    temperature_measurement: {
+      title: "Temperature Measurement",
+      shortUuid: 0x2a1c,
+      serviceName: "health_thermometer",
+      value: {
+        kind: "number",
+        type: "i32",
+        scale: 0.01,
+        unit: "°C",
+        minimum: -MEDICAL_FLOAT_MANTISSA_LIMIT / HUNDREDTHS,
+        maximum: MEDICAL_FLOAT_MANTISSA_LIMIT / HUNDREDTHS,
+        prefix: [NO_FLAGS],
+        isMedicalFloat: true,
+      },
+      allowedAccess: ["indicate"],
+      requiredAccess: ["indicate"],
+    },
+    temperature_type: {
+      title: "Temperature Type",
+      shortUuid: 0x2a1d,
+      serviceName: "health_thermometer",
+      value: {
+        kind: "enum",
+        firstCode: 1,
+        values: [
+          "armpit",
+          "body",
+          "ear",
+          "finger",
+          "gastrointestinal_tract",
+          "mouth",
+          "rectum",
+          "toe",
+          "tympanum",
+        ],
+      },
+      allowedAccess: READ,
+      requiredAccess: READ,
+    },
+    measurement_interval: {
+      title: "Measurement Interval",
+      shortUuid: 0x2a21,
+      serviceName: "health_thermometer",
+      value: { kind: "number", type: "u16", scale: 1, unit: "s" },
+      allowedAccess: ["read", "indicate"],
+      requiredAccess: READ,
     },
   })
 );

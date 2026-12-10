@@ -10,6 +10,7 @@ import {
   formatMacroPrefix,
   formatTypeName,
 } from "./c-values.ts";
+import { describeMeasurement } from "./descriptors.ts";
 import { nameStructMember } from "./names.ts";
 import type {
   Access,
@@ -99,7 +100,7 @@ function declareType(characteristic: Characteristic, deviceName: string) {
       `enum ${typeName} {`,
       ...characteristic.values.map(
         (value, index) =>
-          `\t${formatMacroPrefix(`${characteristic.key}_${value}`, deviceName)} = ${index},`
+          `\t${formatMacroPrefix(`${characteristic.key}_${value}`, deviceName)} = ${index + (characteristic.firstCode ?? 0)},`
       ),
       "};",
     ];
@@ -272,11 +273,13 @@ function declareFunctions(characteristic: Characteristic, deviceName: string) {
 }
 
 function describeCharacteristic(characteristic: Characteristic) {
-  const { key, standard, access, security, description } = characteristic;
+  const { key, standard, access, security, description, measurement } =
+    characteristic;
   return [
     key,
     description && formatCommentText(description),
     standard && `${standard.title} (${formatShortUuid(standard.shortUuid)})`,
+    measurement && `measures ${describeMeasurement(measurement)}`,
     describeType(characteristic),
     access.join(", "),
     security !== "none" && security,

@@ -6,6 +6,8 @@
 #include "station.h"
 
 #define DEFAULT_INTERVAL_MS 1000
+#define INDOOR_CENTI_CELSIUS 2210
+#define TX_POWER_DB 0
 #define LOW_THRESHOLD_CENTI_CELSIUS -1000
 #define HIGH_THRESHOLD_CENTI_CELSIUS 3500
 
@@ -18,6 +20,7 @@ static struct station_calibration calibration = { .offset = 0, .gain = 1.0f };
 static char wifi_ssid[STATION_WIFI_SSID_MAX_LENGTH + 1];
 static char wifi_key[STATION_WIFI_KEY_MAX_LENGTH + 1];
 static bool is_led_on;
+static enum station_find_me alert_level = STATION_FIND_ME_NO_ALERT;
 static uint32_t samples_sent;
 
 void station_on_mode_write(enum station_mode mode)
@@ -28,6 +31,11 @@ void station_on_mode_write(enum station_mode mode)
 void station_on_led_write(bool on)
 {
 	is_led_on = on;
+}
+
+void station_on_find_me_write(enum station_find_me level)
+{
+	alert_level = level;
 }
 
 void station_on_interval_write(uint16_t ms)
@@ -76,6 +84,8 @@ void station_on_factory_reset(void)
 void station_app_start(void)
 {
 	station_firmware_revision_set("1.0.0");
+	station_tx_power_set(TX_POWER_DB);
+	station_indoor_temperature_set(INDOOR_CENTI_CELSIUS);
 	station_pressure_trend_set(STATION_PRESSURE_TREND_STEADY);
 	station_mode_set(power_mode);
 	station_interval_set(interval_ms);
@@ -93,7 +103,7 @@ void station_app_publish(void)
 	station_temperature_notify(temperature);
 	station_humidity_notify(4520);
 	station_wind_speed_notify(340);
-	station_status_notify(is_led_on ? STATION_STATUS_CHARGING : 0);
+	station_status_notify((is_led_on ? STATION_STATUS_CHARGING : 0) | (alert_level != STATION_FIND_ME_NO_ALERT ? STATION_STATUS_ALERTING : 0));
 	station_samples_notify(samples_sent, samples, sizeof samples / sizeof samples[0]);
 	samples_sent += sizeof samples / sizeof samples[0];
 	station_tilt_notify(&tilt);

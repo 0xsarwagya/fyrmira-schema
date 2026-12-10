@@ -10,6 +10,7 @@ import {
 } from "./characteristic-reader.ts";
 import { formatUuid, toCamelCase, toPascalCase } from "./names.ts";
 import {
+  ENVIRONMENTAL_SENSING,
   formatBluetoothUuid,
   STANDARD_CHARACTERISTICS,
   STANDARD_SERVICES,
@@ -146,16 +147,63 @@ function findReusedUuids(
   const keysByUuid = new Map(
     [...serviceUuids].map(([name, uuid]) => [uuid, `the ${name} service`])
   );
+  return characteristics
+    .filter((characteristic) => !characteristic.standard)
+    .flatMap((characteristic) => {
+      const earlierKey = keysByUuid.get(characteristic.uuid);
+      keysByUuid.set(characteristic.uuid, characteristic.key);
+      return earlierKey
+        ? [
+            {
+              line: characteristic.line,
+              message: `${characteristic.key} has the same UUID as ${earlierKey}; give each its own`,
+            },
+          ]
+        : [];
+    });
+}
+
+function describeRepeatedStandard(
+  characteristic: Characteristic,
+  earlierInstances: Characteristic[]
+) {
+  const [first] = earlierInstances;
+  const title = characteristic.standard?.title;
+  if (characteristic.serviceName !== ENVIRONMENTAL_SENSING) {
+    return `${characteristic.key} and ${first.key} are both the SIG's ${title}; a device has one of each`;
+  }
+  const unmeasured = [...earlierInstances, characteristic].find(
+    (instance) => !instance.measurement
+  );
+  if (unmeasured) {
+    return `${characteristic.key} and ${first.key} are both the SIG's ${title}, so ${unmeasured.key} needs a measurement that tells them apart, such as measurement: { application: outdoor }`;
+  }
+  const twin = earlierInstances.find(
+    (instance) =>
+      JSON.stringify(instance.measurement) ===
+      JSON.stringify(characteristic.measurement)
+  );
+  return twin
+    ? `${characteristic.key} has the same measurement as ${twin.key}; change its application or sampling so apps can tell them apart`
+    : undefined;
+}
+
+// Only Environmental Sensing repeats a SIG characteristic, each with its own measurement
+function findRepeatedStandards(
+  characteristics: Characteristic[]
+): SchemaProblem[] {
+  const instancesByAddress = new Map<string, Characteristic[]>();
   return characteristics.flatMap((characteristic) => {
-    const earlierKey = keysByUuid.get(characteristic.uuid);
-    keysByUuid.set(characteristic.uuid, characteristic.key);
-    if (!earlierKey) {
+    if (!characteristic.standard) {
       return [];
     }
-    const message = characteristic.standard
-      ? `${characteristic.key} and ${earlierKey} are both the SIG's ${characteristic.standard.title}; a device has one of each`
-      : `${characteristic.key} has the same UUID as ${earlierKey}; give each its own`;
-    return [{ line: characteristic.line, message }];
+    const address = `${characteristic.serviceName} ${characteristic.uuid}`;
+    const earlierInstances = instancesByAddress.get(address) ?? [];
+    instancesByAddress.set(address, [...earlierInstances, characteristic]);
+    const message =
+      earlierInstances.length > 0 &&
+      describeRepeatedStandard(characteristic, earlierInstances);
+    return message ? [{ line: characteristic.line, message }] : [];
   });
 }
 
@@ -412,7 +460,8 @@ function readEntries(
     ...findReusedUuids(
       entries.characteristics,
       listServiceUuids(entries, deviceName)
-    )
+    ),
+    ...findRepeatedStandards(entries.characteristics)
   );
   return entries;
 }

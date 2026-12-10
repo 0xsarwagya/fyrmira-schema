@@ -943,3 +943,253 @@ test("a series sampled at a new interval is a breaking change", () => {
     true
   );
 });
+
+const SENSING_SCHEMA = `outdoor: { standard: temperature, access: [read, notify], measurement: { application: outdoor, sampling: instantaneous, uncertainty: 1.5 } }
+indoor: { standard: temperature, access: [read], measurement: { application: indoor, sampling: arithmetic_mean, period: 60 } }
+`;
+
+function compileSensing(source = SENSING_SCHEMA) {
+  return compileSchema(source, "schema/sensing.yaml");
+}
+
+function readSensingFileEndingWith(suffix: string, source = SENSING_SCHEMA) {
+  return (
+    compileSensing(source).files.find((file) => file.path.endsWith(suffix))
+      ?.contents ?? ""
+  );
+}
+
+test("a SIG sensing value repeats when each has its own measurement", () => {
+  assert.deepEqual(compileSensing().problems, []);
+});
+
+test("a repeated SIG sensing value without a measurement is refused", () => {
+  const source = `${SENSING_SCHEMA}attic: { standard: temperature, access: [read] }`;
+  assert.match(
+    compileSensing(source).problems[0].message,
+    /attic needs a measurement that tells them apart/u
+  );
+});
+
+test("a repeated SIG sensing value with the same measurement is refused", () => {
+  const source = `${SENSING_SCHEMA}porch: { standard: temperature, access: [read], measurement: { application: outdoor, sampling: instantaneous, uncertainty: 1.5 } }`;
+  assert.match(
+    compileSensing(source).problems[0].message,
+    /porch has the same measurement as outdoor/u
+  );
+});
+
+test("a measurement on a SIG value outside Environmental Sensing is refused", () => {
+  assert.match(
+    compileSensing(
+      "battery: { standard: battery_level, access: [read], measurement: { application: main } }"
+    ).problems[0].message,
+    /only Environmental Sensing characteristics take a measurement/u
+  );
+});
+
+test("the ES Measurement descriptor carries the measurement's codes", () => {
+  assert.match(
+    readSensingFileEndingWith("_zephyr.c"),
+    /sensing_outdoor_measurement_bytes\[\] = \{ 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x13, 0x03 \};/u
+  );
+});
+
+test("a notified sensing value gets an ES Trigger Setting descriptor in Zephyr", () => {
+  assert.match(
+    readSensingFileEndingWith("_zephyr.c"),
+    /BT_GATT_DESCRIPTOR\(BT_UUID_DECLARE_16\(0x290D\), BT_GATT_PERM_READ, sensing_read_descriptor, NULL, \(void \*\)&sensing_outdoor_trigger_setting\)/u
+  );
+});
+
+test("a sensing value that is only read has no ES Trigger Setting descriptor", () => {
+  assert.doesNotMatch(
+    readSensingFileEndingWith("_zephyr.c"),
+    /sensing_indoor_trigger_setting/u
+  );
+});
+
+test("NimBLE carries the ES Measurement descriptor", () => {
+  assert.match(
+    readSensingFileEndingWith("_nimble.c"),
+    /BLE_UUID16_DECLARE\(0x290C\), .*\.arg = \(void \*\)&sensing_indoor_measurement/u
+  );
+});
+
+test("the client addresses a repeated characteristic by its instance", async () => {
+  const { SENSING_CHARACTERISTICS } = await importClient(
+    readSensingFileEndingWith(".ts"),
+    "sensing"
+  );
+  assert.equal(SENSING_CHARACTERISTICS.indoor.instance, 1);
+});
+
+test("swapping two instances of a SIG characteristic is a breaking change", () => {
+  const swapped = SENSING_SCHEMA.split("\n").reverse().join("\n");
+  const { changes } = findSchemaChanges(
+    SENSING_SCHEMA,
+    swapped,
+    "schema/sensing.yaml"
+  );
+  assert.ok(changes.some((change) => change.isBreaking));
+});
+
+test("a changed measurement is a breaking change", () => {
+  const moved = SENSING_SCHEMA.replace(
+    "application: indoor",
+    "application: inside"
+  );
+  const { changes } = findSchemaChanges(
+    SENSING_SCHEMA,
+    moved,
+    "schema/sensing.yaml"
+  );
+  assert.match(changes[0].message, /indoor measured indoor, arithmetic mean/u);
+});
+
+const HEALTH_SCHEMA = `tx_power: { standard: tx_power_level, access: [read] }
+alert: { standard: immediate_alert_level, access: [write_without_response] }
+link_loss: { standard: link_loss_alert_level, access: [read, write] }
+pulse: { standard: heart_rate_measurement, access: [notify] }
+sensor_location: { standard: body_sensor_location, access: [read] }
+body_temperature: { standard: temperature_measurement, access: [indicate] }
+temperature_kind: { standard: temperature_type, access: [read] }
+measurement_period: { standard: measurement_interval, access: [read, indicate] }
+`;
+
+function compileHealth() {
+  return compileSchema(HEALTH_SCHEMA, "schema/health.yaml");
+}
+
+function readHealthFile(language: GeneratedFile["language"]) {
+  return (
+    compileHealth().files.find((file) => file.language === language)
+      ?.contents ?? ""
+  );
+}
+
+async function loadHealthClient(notifiedBytes: number[] = []) {
+  const { createHealth } = await importClient(
+    readHealthFile("typescript"),
+    "health"
+  );
+  return createHealth(createRecordingTransport(notifiedBytes, []));
+}
+
+// Prints the bytes each encoder writes, or its error code
+const HEALTH_PROGRAM = `#include <stdio.h>
+#include "health.h"
+
+static void print_bytes(const uint8_t *bytes, int length)
+{
+\tfor (int index = 0; index < length; index++) {
+\t\tprintf("%d ", bytes[index]);
+\t}
+\tprintf("\\n");
+}
+
+int main(void)
+{
+\tuint8_t bytes[HEALTH_BODY_TEMPERATURE_MAX_BYTES];
+\tprint_bytes(bytes, health_body_temperature_encode(bytes, 3650));
+\tprint_bytes(bytes, health_pulse_encode(bytes, 72));
+\tprintf("%d\\n", health_body_temperature_encode(bytes, HEALTH_BODY_TEMPERATURE_MAX + 1));
+\treturn 0;
+}
+`;
+
+let healthOutput: Promise<string[]> | undefined;
+
+async function runHealthProgram() {
+  const folder = await mkdtemp(join(tmpdir(), "fyrmira-health-"));
+  const [header] = compileHealth().files;
+  const programPath = join(folder, "health.c");
+  const executablePath = join(folder, "health");
+  await writeFile(join(folder, header.path), header.contents);
+  await writeFile(programPath, HEALTH_PROGRAM);
+  execFileSync("cc", [
+    "-std=c11",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-pedantic",
+    "-o",
+    executablePath,
+    programPath,
+  ]);
+  return execFileSync(executablePath, { encoding: "utf8" }).trim().split("\n");
+}
+
+async function readHealthLine(index: number) {
+  healthOutput ??= runHealthProgram();
+  return (await healthOutput)[index];
+}
+
+async function readFirmwareBytes(index: number) {
+  return (await readHealthLine(index)).trim().split(" ").map(Number);
+}
+
+test("the SIG services beyond battery, device information and sensing compile", () => {
+  assert.deepEqual(compileHealth().problems, []);
+});
+
+test("the firmware sends a body temperature as flags then a medfloat32", async () => {
+  assert.deepEqual(await readFirmwareBytes(0), [0x00, 0x42, 0x0e, 0x00, 0xfe]);
+});
+
+test("the client reads the body temperature the firmware indicates", async () => {
+  const health = await loadHealthClient(await readFirmwareBytes(0));
+  const celsius = await new Promise((resolve) =>
+    health.bodyTemperature.subscribe(resolve)
+  );
+  assert.equal(celsius, 36.5);
+});
+
+test("the firmware refuses a body temperature beyond a medfloat32 mantissa", async () => {
+  assert.equal(await readHealthLine(2), "-22");
+});
+
+test("the client reads a medfloat32 NaN as undefined", async () => {
+  const health = await loadHealthClient([0x00, 0xff, 0xff, 0x7f, 0x00]);
+  const celsius = await new Promise((resolve) =>
+    health.bodyTemperature.subscribe(resolve)
+  );
+  assert.equal(celsius, undefined);
+});
+
+test("the client reads the heart rate the firmware notifies after its flags", async () => {
+  const health = await loadHealthClient(await readFirmwareBytes(1));
+  const bpm = await new Promise((resolve) => health.pulse.subscribe(resolve));
+  assert.equal(bpm, 72);
+});
+
+test("a SIG enum that starts above 0 keeps the SIG's codes in C", () => {
+  assert.match(
+    readHealthFile("c"),
+    /^\tHEALTH_TEMPERATURE_KIND_ARMPIT = 1,$/mu
+  );
+});
+
+test("the client reads a SIG enum that starts above 0 by its code", async () => {
+  const health = await loadHealthClient([1]);
+  assert.equal(await health.temperatureKind.read(), "armpit");
+});
+
+test("a SIG characteristic without the access its service requires is refused", () => {
+  assert.match(
+    compileSensing(
+      "link_loss: { standard: link_loss_alert_level, access: [read] }"
+    ).problems[0].message,
+    /which needs write; add it to its access/u
+  );
+});
+
+test("Alert Level in two services is not a repeat", () => {
+  assert.equal(
+    compileHealth()
+      .files.find((file) => file.language === "typescript")
+      ?.contents.match(/characteristicUuid: '00002a06-[^']+', instance: 0/gu)
+      ?.length,
+    2
+  );
+});

@@ -17,8 +17,10 @@ import {
   findFieldByteLength,
   findFlagsType,
   findHeaderByteLength,
+  findInstances,
   findItemByteLength,
   findMaxByteLength,
+  findPrefixByteLength,
   findRangeInUnit,
   findScaleDivisor,
   findStructByteLength,
@@ -100,6 +102,16 @@ const HELPERS = {
   itemCountCheck: [
     "function assertItemCount(name: string, count: number, minLength: number, maxLength: number) {",
     "  if (count < minLength || count > maxLength) throw new RangeError(`${name} needs ${formatItemCount(minLength, maxLength)} values, got ${count}`)",
+    "}",
+    "",
+  ],
+  medicalFloat: [
+    "function decodeMedicalFloat(view: DataView, offset: number) {",
+    "  const bits = view.getUint32(offset, true)",
+    "  const mantissa = (bits << 8) >> 8",
+    "  const exponent = bits >> 24",
+    "  if (mantissa >= 0x7ffffe || mantissa <= -0x7ffffe) return undefined",
+    "  return exponent < 0 ? mantissa / 10 ** -exponent : mantissa * 10 ** exponent",
     "}",
     "",
   ],
@@ -222,7 +234,8 @@ function formatDecodedType(
   const canBeUnknown =
     characteristic.kind === "enum" ||
     (characteristic.kind === "number" &&
-      characteristic.unknownRawValue !== undefined);
+      (characteristic.unknownRawValue !== undefined ||
+        characteristic.isMedicalFloat));
   return canBeUnknown ? `${valueType} | undefined` : valueType;
 }
 
@@ -240,11 +253,15 @@ function listStructDecode(characteristic: StructCharacteristic) {
 }
 
 function listNumberDecode(characteristic: NumberCharacteristic) {
+  const offset = findPrefixByteLength(characteristic);
+  if (characteristic.isMedicalFloat) {
+    return [`  return decodeMedicalFloat(view, ${offset})`];
+  }
   if (characteristic.unknownRawValue === undefined) {
-    return [`  return ${formatNumberDecode(characteristic, 0)}`];
+    return [`  return ${formatNumberDecode(characteristic, offset)}`];
   }
   return [
-    `  const rawValue = ${formatRawRead(characteristic, 0)}`,
+    `  const rawValue = ${formatRawRead(characteristic, offset)}`,
     `  return rawValue === ${characteristic.unknownRawValue} ? undefined : ${formatUnitConversion(characteristic, "rawValue")}`,
   ];
 }
@@ -312,7 +329,7 @@ function listDecode(characteristic: ValueCharacteristic, deviceName: string) {
   if (characteristic.kind === "enum") {
     return [
       lengthCheck,
-      `  return ${formatEnumValuesName(characteristic, deviceName)}[view.getUint8(0)] as ${formatDecodedType(characteristic, deviceName)}`,
+      `  return ${formatEnumValuesName(characteristic, deviceName)}[view.getUint8(0)${characteristic.firstCode ? ` - ${characteristic.firstCode}` : ""}] as ${formatDecodedType(characteristic, deviceName)}`,
     ];
   }
   if (characteristic.kind === "flags") {
@@ -602,6 +619,12 @@ function selectHelpers(characteristics: Characteristic[]) {
       ? HELPERS.byteLengthCheck
       : []),
     ...(isDecodedAs(["array", "series"]) ? HELPERS.itemCount : []),
+    ...(characteristics.some(
+      (characteristic) =>
+        characteristic.kind === "number" && characteristic.isMedicalFloat
+    )
+      ? HELPERS.medicalFloat
+      : []),
     ...(isDecodedAs(["text"]) ? HELPERS.textRead : []),
     ...(isWritten(["enum"]) ? HELPERS.enumWrite : []),
   ];
@@ -617,6 +640,8 @@ function declareTransport(characteristics: Characteristic[], typeName: string) {
     `export interface ${address} {`,
     "  serviceUuid: string",
     "  characteristicUuid: string",
+    "  /** Which characteristic with this UUID in the service, counting from 0 in the order the device lists them */",
+    "  instance: number",
     "}",
     "",
     `export interface ${typeName}Transport {`,
@@ -643,6 +668,7 @@ export function generateTypeScriptClient(
   const serviceUuids = new Map(
     services.map((service) => [service.name, service.uuid])
   );
+  const instances = findInstances(characteristics);
   const firmwareUpdateLines = firmwareUpdate
     ? [
         `export const ${constantPrefix}_FIRMWARE_UPDATE = {`,
@@ -667,7 +693,7 @@ export function generateTypeScriptClient(
     `export const ${constantPrefix}_CHARACTERISTICS = {`,
     ...characteristics.map(
       (characteristic) =>
-        `  ${toCamelCase(characteristic.key)}: { serviceUuid: '${serviceUuids.get(characteristic.serviceName)}', characteristicUuid: '${characteristic.uuid}' },`
+        `  ${toCamelCase(characteristic.key)}: { serviceUuid: '${serviceUuids.get(characteristic.serviceName)}', characteristicUuid: '${characteristic.uuid}', instance: ${instances.get(characteristic.key)} },`
     ),
     "} as const",
     "",

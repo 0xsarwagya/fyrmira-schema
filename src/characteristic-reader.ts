@@ -1,5 +1,14 @@
-import { formatUuid, toCamelCase } from "./names.ts";
 import {
+  MAX_MEASUREMENT_SECONDS,
+  MAX_UNCERTAINTY_PERCENT,
+  MEASUREMENT_APPLICATIONS,
+  SAMPLING_FUNCTIONS,
+  UNCERTAINTY_STEP_PERCENT,
+} from "./descriptors.ts";
+import { formatUuid, toCamelCase } from "./names.ts";
+import type { StandardCharacteristic } from "./standard-characteristics.ts";
+import {
+  ENVIRONMENTAL_SENSING,
   formatBluetoothUuid,
   isBluetoothBaseUuid,
   STANDARD_CHARACTERISTICS,
@@ -9,6 +18,7 @@ import type {
   Access,
   Characteristic,
   LimitedNumber,
+  Measurement,
   NumberTypeName,
   ScaledNumber,
   Security,
@@ -52,6 +62,13 @@ export const UUID_PATTERN =
 export const MAX_ENUM_VALUES = 256;
 export const MAX_DESCRIPTION_LENGTH = 100;
 export const STRUCT_FIELD_FIELDS = ["type", "scale", "unit", "min", "max"];
+export const MEASUREMENT_FIELDS = [
+  "application",
+  "sampling",
+  "period",
+  "update_interval",
+  "uncertainty",
+];
 const SHARED_FIELDS = [
   "type",
   "access",
@@ -654,6 +671,124 @@ function readCustomCharacteristic(
   return characteristic;
 }
 
+function readMeasurementName(
+  { key, fields, report }: ReaderContext,
+  fieldName: string,
+  names: string[]
+) {
+  const name = fields[fieldName];
+  if (names.includes(String(name))) {
+    return String(name);
+  }
+  report(
+    `${key}.measurement has ${fieldName} ${JSON.stringify(name)}. Use ${new Intl.ListFormat("en", { type: "disjunction" }).format(names)}`
+  );
+  return names[0];
+}
+
+function readMeasurementSeconds(
+  { key, fields, report }: ReaderContext,
+  fieldName: string
+) {
+  const seconds = fields[fieldName] ?? 0;
+  if (
+    Number.isInteger(seconds) &&
+    Number(seconds) >= 0 &&
+    Number(seconds) <= MAX_MEASUREMENT_SECONDS
+  ) {
+    return Number(seconds);
+  }
+  report(
+    `${key}.measurement has ${fieldName} ${JSON.stringify(seconds)}, which must be whole seconds from 0, for not in use, to ${MAX_MEASUREMENT_SECONDS}`
+  );
+  return 0;
+}
+
+function readUncertainty({ key, fields, report }: ReaderContext) {
+  const { uncertainty } = fields;
+  if (
+    uncertainty === undefined ||
+    (isFiniteNumber(uncertainty) &&
+      uncertainty >= 0 &&
+      uncertainty <= MAX_UNCERTAINTY_PERCENT &&
+      Number.isInteger(uncertainty / UNCERTAINTY_STEP_PERCENT))
+  ) {
+    return uncertainty;
+  }
+  report(
+    `${key}.measurement has uncertainty ${JSON.stringify(uncertainty)}, which must be a percentage from 0 to ${MAX_UNCERTAINTY_PERCENT} in steps of ${UNCERTAINTY_STEP_PERCENT}`
+  );
+}
+
+// ES Measurement says what a sensing value measures; repeated values are told apart by it
+function readMeasurement(
+  context: ReaderContext,
+  definition: StandardCharacteristic
+): Measurement | undefined {
+  const { key, fields, report } = context;
+  if (fields.measurement === undefined) {
+    return undefined;
+  }
+  if (definition.serviceName !== ENVIRONMENTAL_SENSING) {
+    report(
+      `${key} is the SIG's ${definition.title}; only Environmental Sensing characteristics take a measurement`
+    );
+    return undefined;
+  }
+  if (
+    !isFields(fields.measurement) ||
+    fields.measurement.application === undefined
+  ) {
+    report(
+      `${key} needs its measurement in braces with an application, such as measurement: { application: outdoor }`
+    );
+    return undefined;
+  }
+  const measurementContext = { key, fields: fields.measurement, report };
+  reportUnknownFields(
+    `${key}.measurement`,
+    fields.measurement,
+    MEASUREMENT_FIELDS,
+    report
+  );
+  return {
+    application: readMeasurementName(
+      measurementContext,
+      "application",
+      MEASUREMENT_APPLICATIONS
+    ),
+    sampling:
+      fields.measurement.sampling === undefined
+        ? "unspecified"
+        : readMeasurementName(
+            measurementContext,
+            "sampling",
+            SAMPLING_FUNCTIONS
+          ),
+    period: readMeasurementSeconds(measurementContext, "period"),
+    updateInterval: readMeasurementSeconds(
+      measurementContext,
+      "update_interval"
+    ),
+    uncertainty: readUncertainty(measurementContext),
+  };
+}
+
+function reportMissingAccess(
+  context: ReaderContext,
+  access: Access[],
+  definition: StandardCharacteristic
+) {
+  const missingAccess = definition.requiredAccess.filter(
+    (item) => !access.includes(item)
+  );
+  if (access.length > 0 && missingAccess.length > 0) {
+    context.report(
+      `${context.key} is the SIG's ${definition.title}, which needs ${missingAccess.join(" and ")}; add it to its access`
+    );
+  }
+}
+
 function readStandardCharacteristic(
   context: ReaderContext,
   line: number
@@ -675,6 +810,7 @@ function readStandardCharacteristic(
       "access",
       "security",
       "description",
+      "measurement",
       ...(isText ? ["max"] : []),
     ],
     report
@@ -684,11 +820,7 @@ function readStandardCharacteristic(
     values: definition.allowedAccess,
     reason: `is the SIG's ${definition.title}`,
   });
-  if (access.length > 0 && !access.includes("read")) {
-    report(
-      `${key} is the SIG's ${definition.title}, which must be readable; add read to its access`
-    );
-  }
+  reportMissingAccess(context, access, definition);
   const base: Base = {
     key,
     access,
@@ -697,6 +829,7 @@ function readStandardCharacteristic(
     serviceName: definition.serviceName,
     standard: { title: definition.title, shortUuid: definition.shortUuid },
     description: readDescription(context),
+    measurement: readMeasurement(context, definition),
     line,
   };
   if (definition.value.kind === "text") {
@@ -706,9 +839,6 @@ function readStandardCharacteristic(
       isSecret: false,
       maxLength: readMaxLength(context),
     };
-  }
-  if (definition.value.kind === "enum") {
-    return { ...base, kind: "enum", values: definition.value.values };
   }
   return { ...base, ...definition.value };
 }

@@ -8,11 +8,13 @@ import {
   listRawLimitChecks,
   nameCValue,
 } from "./c-values.ts";
+import { findDecimalExponent } from "./descriptors.ts";
 import { nameStructMember } from "./names.ts";
 import type {
   Characteristic,
   FlagsCharacteristic,
   ItemListCharacteristic,
+  NumberCharacteristic,
   NumberTypeName,
   StructCharacteristic,
   TextCharacteristic,
@@ -23,6 +25,7 @@ import {
   findHeaderByteLength,
   findItemByteLength,
   findMaxByteLength,
+  findPrefixByteLength,
   hasFixedByteLength,
   isPushed,
   isWritable,
@@ -150,6 +153,42 @@ function listStructEncode(
   return [...puts, `\treturn ${offset};`];
 }
 
+// A medfloat32 is the scale's exponent in the top byte over a 24-bit mantissa, the raw value
+function formatMedicalFloat(
+  characteristic: NumberCharacteristic,
+  valueName: string
+) {
+  const BYTE_MASK = 0xff;
+  const EXPONENT_SHIFT = 24;
+  const exponent = findDecimalExponent(characteristic.scale) ?? 0;
+  // biome-ignore lint/suspicious/noBitwiseOperators: the exponent travels as the top two's-complement byte
+  const exponentBits = ((exponent & BYTE_MASK) << EXPONENT_SHIFT) >>> 0;
+  return `0x${exponentBits.toString(16).toUpperCase().padStart(8, "0")}U | ((uint32_t)${valueName} & 0x00FFFFFFU)`;
+}
+
+function listNumberEncode(
+  characteristic: NumberCharacteristic,
+  context: CodecContext
+) {
+  const { devicePrefix, macroPrefix, valueName } = context;
+  const prefix = characteristic.prefix ?? [];
+  const offset = String(findPrefixByteLength(characteristic));
+  const put = characteristic.isMedicalFloat
+    ? `${devicePrefix}_put_le32(&bytes[${offset}], ${formatMedicalFloat(characteristic, valueName)});`
+    : formatPut(characteristic.type, offset, valueName, devicePrefix);
+  return [
+    ...(characteristic.isMedicalFloat
+      ? returnWhenAny(
+          listRawLimitChecks(characteristic, valueName, macroPrefix),
+          NOT_ALLOWED
+        )
+      : []),
+    ...prefix.map((byte, index) => `\tbytes[${index}] = ${byte};`),
+    `\t${put}`,
+    `\treturn ${findMaxByteLength(characteristic)};`,
+  ];
+}
+
 function listEncode(
   characteristic: ValueCharacteristic,
   context: CodecContext
@@ -174,10 +213,7 @@ function listEncode(
         `\treturn ${byteLength};`,
       ];
     default:
-      return [
-        `\t${formatPut(characteristic.type, "0", valueName, devicePrefix)}`,
-        `\treturn ${byteLength};`,
-      ];
+      return listNumberEncode(characteristic, context);
   }
 }
 
@@ -322,8 +358,15 @@ function listDecode(
     case "enum":
       return [
         ...lengthCheck,
-        ...returnWhen(
-          `bytes[0] > ${formatMacroPrefix(`${characteristic.key}_${characteristic.values.at(-1)}`, devicePrefix)}`,
+        ...returnWhenAny(
+          [
+            ...(characteristic.firstCode
+              ? [
+                  `bytes[0] < ${formatMacroPrefix(`${characteristic.key}_${characteristic.values[0]}`, devicePrefix)}`,
+                ]
+              : []),
+            `bytes[0] > ${formatMacroPrefix(`${characteristic.key}_${characteristic.values.at(-1)}`, devicePrefix)}`,
+          ],
           NOT_ALLOWED
         ),
         `\t*${valueName} = (enum ${formatTypeName(characteristic.key, devicePrefix)})bytes[0];`,

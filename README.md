@@ -16,12 +16,15 @@ Try it in your browser, with nothing to install: [fyrmira.dev/playground](https:
 ```yaml
 # schema/station.yaml
 battery: { standard: battery_level, access: [read, notify] }
-temperature: { standard: temperature, access: [read, notify] }
+temperature: { standard: temperature, access: [read, notify], measurement: { application: outdoor, sampling: instantaneous } }
+indoor_temperature: { standard: temperature, access: [read], measurement: { application: indoor, sampling: arithmetic_mean, period: 60 } }
 humidity: { standard: humidity, access: [read, notify] }
 wind_speed: { standard: true_wind_speed, access: [read, notify] }
 pressure_trend: { standard: barometric_pressure_trend, access: [read] }
 firmware_revision: { standard: firmware_revision, max: 16, access: [read] }
-status: { type: flags, bits: [charging, low_battery, sensor_fault], access: [read, notify], description: "Station status" }
+tx_power: { standard: tx_power_level, access: [read] }
+find_me: { standard: immediate_alert_level, access: [write_without_response] }
+status: { type: flags, bits: [charging, low_battery, sensor_fault, alerting], access: [read, notify], description: "Station status" }
 samples: { type: series, items: i16, max_length: 8, interval: 100, scale: 0.01, unit: "°C", access: [notify], description: "Temperature samples" }
 tilt: { type: struct, fields: { x: i16, y: i16, z: i16, moving: bool }, scale: 0.001, unit: "g", access: [notify] }
 mode: { type: enum, values: [off, eco, boost], access: [read, write], description: "Power mode" }
@@ -59,7 +62,16 @@ The device takes its name from the file: `station.yaml` generates `station.h`, `
 
 The reserved names:
 
-- `standard: <name>` uses a Bluetooth SIG characteristic, with its 16-bit UUID, its format and its service. The compiler knows `battery_level` (Battery service); `temperature`, `humidity`, `pressure`, `dew_point`, `heat_index`, `wind_chill`, `uv_index`, `irradiance`, `rainfall`, `true_wind_speed`, `true_wind_direction`, `apparent_wind_speed`, `apparent_wind_direction`, `gust_factor`, `magnetic_declination` and `barometric_pressure_trend` (Environmental Sensing); and `manufacturer_name`, `model_number`, `serial_number`, `hardware_revision`, `firmware_revision` and `software_revision` (Device Information, strings that need `max`). Each must be readable and allows only the access the SIG allows. Each format was checked against the SIG's GATT Specification Supplement.
+- `standard: <name>` uses a Bluetooth SIG characteristic, with its 16-bit UUID, its format and its service. The compiler knows:
+  - `battery_level` (Battery);
+  - `temperature`, `humidity`, `pressure`, `dew_point`, `heat_index`, `wind_chill`, `uv_index`, `irradiance`, `rainfall`, `true_wind_speed`, `true_wind_direction`, `apparent_wind_speed`, `apparent_wind_direction`, `gust_factor`, `magnetic_declination` and `barometric_pressure_trend` (Environmental Sensing);
+  - `manufacturer_name`, `model_number`, `serial_number`, `hardware_revision`, `firmware_revision` and `software_revision` (Device Information, strings that need `max`);
+  - `tx_power_level` (Tx Power), `immediate_alert_level` (Immediate Alert, for Find Me) and `link_loss_alert_level` (Link Loss);
+  - `heart_rate_measurement` and `body_sensor_location` (Heart Rate);
+  - `temperature_measurement`, `temperature_type` and `measurement_interval` (Health Thermometer).
+
+  Each needs the access its service requires, such as `read` or `notify`, and allows only the access the SIG allows. Each format was checked against the SIG's GATT Specification Supplement. Heart Rate Measurement sends 8-bit beats per minute, without contact, energy or RR intervals; Temperature Measurement sends Celsius as a medfloat32 (`i32` hundredths in C), without a time stamp or type.
+- `measurement: { application: outdoor, sampling: instantaneous }` tells apart Environmental Sensing values of the same kind, such as an outdoor and an indoor `temperature`. Each such repeat needs one, and no two may match. It becomes the ES Measurement descriptor (0x290C): `application` is one of the SIG's places, such as `indoor`, `outdoor`, `soil` or `water`, and `sampling`, `period`, `update_interval` (both in seconds) and `uncertainty` (in percent, in steps of 0.5) are optional.
 - `service: { uuid: "…" }` sets the UUID of the device's own service.
 - `services: { settings: { uuid: "…" } }` sets the UUID of another service of your own. A service without one gets a UUID derived from the device and service names.
 - `dfu: { transport: mcumgr, bootloader: mcuboot }` declares firmware updates over mcumgr's SMP service, with the MCUboot bootloader.
@@ -69,7 +81,7 @@ The reserved names:
 `fyrmira.schema.json` describes the schema for editors. Put this line at the top of the schema file:
 
 ```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/0xsarwagya/fyrmira-schema/v0.5.0/fyrmira.schema.json
+# yaml-language-server: $schema=https://raw.githubusercontent.com/0xsarwagya/fyrmira-schema/v0.6.0/fyrmira.schema.json
 ```
 
 VS Code with Red Hat's YAML extension, and any other editor that runs yaml-language-server, then completes field names, types and SIG names as you type, and underlines an unknown type, a missing `access` or a secret that can be read. The compiler still has the last word: it also checks ranges, sizes and reused UUIDs, which a JSON Schema can't express. `npx fyrmira-schema json-schema` prints the same file for offline use.
@@ -96,14 +108,15 @@ Your firmware implements each `_on_` callback; the generated `_zephyr.c` or `_ni
 
 ### The GATT tables
 
-`station_zephyr.c` defines every service with `BT_GATT_SERVICE_DEFINE`, so building it in is all Zephyr needs: add it to your app's sources, with `CONFIG_BT_PERIPHERAL=y`, and leave `CONFIG_BT_BAS` and `CONFIG_BT_DIS` off, because the file serves those services itself. `station_nimble.c` builds NimBLE's service table; call `station_nimble_register()` after `nimble_port_init()` and before the host starts.
+`station_zephyr.c` defines every service with `BT_GATT_SERVICE_DEFINE`, so building it in is all Zephyr needs: add it to your app's sources, with `CONFIG_BT_PERIPHERAL=y`, and leave `CONFIG_BT_BAS`, `CONFIG_BT_DIS`, `CONFIG_BT_HRS`, `CONFIG_BT_IAS` and `CONFIG_BT_TPS` off, because the file serves those services itself. `station_nimble.c` builds NimBLE's service table; call `station_nimble_register()` after `nimble_port_init()` and before the host starts.
 
 Both tables:
 
 - keep the last value of each readable characteristic and serve reads from it;
 - decode each write, refuse a wrong length with Invalid Attribute Value Length and a value outside its limits with Value Not Allowed, and only then call your `_on_` callback;
 - notify or indicate each subscribed phone; on Zephyr, each phone gets its own indication, and `_indicate` returns `-EBUSY` while the last one waits for its confirmation;
-- add the User Description descriptor (0x2901) for a `description`, and the Presentation Format descriptor (0x2904) for a number, bool or string of your own, with its SIG unit when it has one, so generic apps such as nRF Connect show the value in its unit.
+- add the User Description descriptor (0x2901) for a `description`, and the Presentation Format descriptor (0x2904) for a number, bool or string of your own, with its SIG unit when it has one, so generic apps such as nRF Connect show the value in its unit;
+- add the ES Measurement descriptor (0x290C) for a `measurement`, and the ES Trigger Setting descriptor (0x290D), set to notify when the value changes, for each Environmental Sensing value that is notified.
 
 [`examples/zephyr`](examples/zephyr) and [`examples/esp-idf`](examples/esp-idf) build `examples/station.yaml` for the nRF52840 DK on Zephyr and for the ESP32 on ESP-IDF, around one shared [`station_app.c`](examples/firmware/station_app.c).
 
@@ -114,7 +127,7 @@ Both tables:
 - The client checks ranges, enum values, array lengths and string lengths before it writes, and refuses a fraction for a value counted in whole steps; a scaled value rounds to its nearest step. It refuses a value from the device of the wrong length with an error that names the characteristic.
 - Each characteristic gets a UUID derived from the device and characteristic names, so reordering the schema keeps every UUID.
 
-The client talks to the device through a transport you provide. Each call gets the characteristic's address, `{ serviceUuid, characteristicUuid }`, which is what Web Bluetooth and the React Native libraries look a characteristic up by:
+The client talks to the device through a transport you provide. Each call gets the characteristic's address, `{ serviceUuid, characteristicUuid, instance }`, which is what Web Bluetooth and the React Native libraries look a characteristic up by. `instance` counts from 0 among characteristics with the same UUID in the same service, in the order the device lists them, so a transport picks the indoor `temperature` with `getCharacteristics(uuid)[instance]`:
 
 ```ts
 import { createStation } from './gen/station.ts'
@@ -154,7 +167,7 @@ Problems are reported with their line, such as `schema/station.yaml:4: led needs
 npx fyrmira-schema check shipped/station.yaml schema/station.yaml
 ```
 
-`check` compares the schema in the firmware you shipped with the one you are about to ship, and lists each change as `breaking` or `compatible`. It exits with status 1 when any change is breaking, so it can guard a release in CI. Breaking changes include a removed characteristic, a changed UUID, type or struct layout, a characteristic moved to another service, removed or reordered enum values or flag bits, removed access, stricter security, a narrower range or a shorter text or array limit on a value apps write, a longer one on a value apps read, and a series sampled at a new interval.
+`check` compares the schema in the firmware you shipped with the one you are about to ship, and lists each change as `breaking` or `compatible`. It exits with status 1 when any change is breaking, so it can guard a release in CI. Breaking changes include a removed characteristic, a changed UUID, type or struct layout, a characteristic moved to another service, removed or reordered enum values or flag bits, removed access, stricter security, a narrower range or a shorter text or array limit on a value apps write, a longer one on a value apps read, a series sampled at a new interval, a changed `measurement`, and repeated SIG values in a new order.
 
 From code:
 
@@ -184,7 +197,9 @@ npm test
 
 Linting and formatting are [Ultracite](https://www.ultracite.ai/) on Biome; `npm run lint:fix` applies them. `fyrmira.schema.json` is generated from the compiler's own rules: after changing what a schema may contain, run `npm run json-schema`, or a test fails.
 
-The tests compile a C program against a generated header with `-Wall -Wextra -Werror -pedantic` and check that the C codecs and the TypeScript client agree byte for byte, both ways, for every kind of value. CI also compiles the headers and clients generated from both examples, and builds `examples/station.yaml` into a real app on Zephyr v4.5.0 for the nRF52840 DK and on ESP-IDF v5.5.6 and v6.1.1 for the ESP32. The builds prove the tables compile and link against each stack; they don't run on a board.
+The tests compile a C program against a generated header with `-Wall -Wextra -Werror -pedantic` and check that the C codecs and the TypeScript client agree byte for byte, both ways, for every kind of value. CI also compiles the headers and clients generated from both examples, and builds `examples/station.yaml` into a real app on Zephyr v4.5.0 for the nRF52840 DK and on ESP-IDF v5.5.6 and v6.1.1 for the ESP32.
+
+CI then runs the Zephyr tables. It builds the station for BabbleSim's simulated nRF52, with Zephyr's own Bluetooth stack, and a second simulated device, [`test/bsim`](test/bsim/src/main.c), that connects over the simulated radio and uses the tables as a phone would: it reads SIG and custom values, tells the two temperatures apart by their ES Measurement, writes and reads back, has bad writes refused with the right ATT error, subscribes and receives a notification, and pairs to unlock an encrypted command, while an authenticated subscription stays refused over Just Works. The NimBLE tables are built, not run.
 
 To build an example yourself, generate its files first:
 

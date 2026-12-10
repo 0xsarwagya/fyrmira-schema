@@ -1,11 +1,14 @@
 # yaml-language-server: $schema=../fyrmira.schema.json
 battery: { standard: battery_level, access: [read, notify] }
-temperature: { standard: temperature, access: [read, notify] }
+temperature: { standard: temperature, access: [read, notify], measurement: { application: outdoor, sampling: instantaneous } }
+indoor_temperature: { standard: temperature, access: [read], measurement: { application: indoor, sampling: arithmetic_mean, period: 60 } }
 humidity: { standard: humidity, access: [read, notify] }
 wind_speed: { standard: true_wind_speed, access: [read, notify] }
 pressure_trend: { standard: barometric_pressure_trend, access: [read] }
 firmware_revision: { standard: firmware_revision, max: 16, access: [read] }
-status: { type: flags, bits: [charging, low_battery, sensor_fault], access: [read, notify], description: "Station status" }
+tx_power: { standard: tx_power_level, access: [read] }
+find_me: { standard: immediate_alert_level, access: [write_without_response] }
+status: { type: flags, bits: [charging, low_battery, sensor_fault, alerting], access: [read, notify], description: "Station status" }
 samples: { type: series, items: i16, max_length: 8, interval: 100, scale: 0.01, unit: "°C", access: [notify], description: "Temperature samples" }
 tilt: { type: struct, fields: { x: i16, y: i16, z: i16, moving: bool }, scale: 0.001, unit: "g", access: [notify] }
 mode: { type: enum, values: [off, eco, boost], access: [read, write], description: "Power mode" }

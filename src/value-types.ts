@@ -91,11 +91,21 @@ export interface StandardDescription {
   title: string;
 }
 
+// What an Environmental Sensing value measures, so apps tell instances of one characteristic apart
+export interface Measurement {
+  application: string;
+  period: number;
+  sampling: string;
+  uncertainty?: number;
+  updateInterval: number;
+}
+
 interface BaseCharacteristic {
   access: Access[];
   description?: string;
   key: string;
   line: number;
+  measurement?: Measurement;
   security: Security;
   serviceName: string;
   standard?: StandardDescription;
@@ -115,8 +125,15 @@ export type LimitedNumber = ScaledNumber & {
   unknownRawValue?: number;
 };
 
+// A SIG value can follow constant flag bytes, and travel as an IEEE 11073 medfloat32 with the scale's exponent
+export interface NumberFraming {
+  isMedicalFloat?: boolean;
+  prefix?: number[];
+}
+
 export type NumberCharacteristic = BaseCharacteristic &
-  LimitedNumber & { kind: "number" };
+  LimitedNumber &
+  NumberFraming & { kind: "number" };
 
 export type BoolCharacteristic = BaseCharacteristic & { kind: "bool" };
 
@@ -128,7 +145,9 @@ export type TextCharacteristic = BaseCharacteristic & {
 
 export type CommandCharacteristic = BaseCharacteristic & { kind: "command" };
 
+// A SIG enum can start at a code above 0
 export type EnumCharacteristic = BaseCharacteristic & {
+  firstCode?: number;
   kind: "enum";
   values: string[];
 };
@@ -201,6 +220,7 @@ const ENUM_BYTE_LENGTH = 1;
 const BITS_PER_BYTE = 8;
 export const SERIES_SEQUENCE_TYPE: NumberTypeName = "u32";
 export const MAX_FLAGS = 32;
+export const MEDICAL_FLOAT_NAME = "medfloat32";
 const FLAGS_TYPES: NumberTypeName[] = ["u8", "u16", "u32"];
 
 export function isWritable(characteristic: Characteristic) {
@@ -282,10 +302,19 @@ export function findItemByteLength(characteristic: ItemListCharacteristic) {
   return NUMBER_TYPES[characteristic.type].byteLength;
 }
 
+export function findPrefixByteLength(characteristic: Characteristic) {
+  return characteristic.kind === "number"
+    ? (characteristic.prefix?.length ?? 0)
+    : 0;
+}
+
 export function findMaxByteLength(characteristic: Characteristic): number {
   switch (characteristic.kind) {
     case "number":
-      return NUMBER_TYPES[characteristic.type].byteLength;
+      return (
+        findPrefixByteLength(characteristic) +
+        NUMBER_TYPES[characteristic.type].byteLength
+      );
     case "text":
       return characteristic.maxLength;
     case "struct":
@@ -335,7 +364,10 @@ export function describeLength(characteristic: ItemListCharacteristic) {
 
 export function describeType(characteristic: Characteristic) {
   if (characteristic.kind === "number") {
-    return describeScaledNumber(characteristic);
+    const scaledNumber = describeScaledNumber(characteristic);
+    return characteristic.isMedicalFloat
+      ? scaledNumber.replace(characteristic.type, MEDICAL_FLOAT_NAME)
+      : scaledNumber;
   }
   if (characteristic.kind === "text") {
     return `${characteristic.isSecret ? "secret" : "string"}, up to ${characteristic.maxLength} bytes`;
@@ -367,4 +399,17 @@ export function formatRawHex(rawValue: number, type: NumberTypeName) {
   const bitCount = BITS_PER_BYTE * NUMBER_TYPES[type].byteLength;
   const unsignedValue = rawValue < 0 ? rawValue + 2 ** bitCount : rawValue;
   return `0x${unsignedValue.toString(16).toUpperCase()}`;
+}
+
+// Characteristics that share a UUID in one service are told apart by their order in it
+export function findInstances(characteristics: Characteristic[]) {
+  const counts = new Map<string, number>();
+  return new Map(
+    characteristics.map((characteristic) => {
+      const address = `${characteristic.serviceName} ${characteristic.uuid}`;
+      const instance = counts.get(address) ?? 0;
+      counts.set(address, instance + 1);
+      return [characteristic.key, instance];
+    })
+  );
 }

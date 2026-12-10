@@ -1,3 +1,4 @@
+import { describeMeasurement } from "./descriptors.ts";
 import type {
   Characteristic,
   DeviceSchema,
@@ -8,6 +9,7 @@ import {
   describeScaledNumber,
   describeType,
   findFlagsType,
+  findInstances,
   findRangeInUnit,
   isPushed,
   isWritable,
@@ -320,6 +322,28 @@ function compareServiceNames(
       ];
 }
 
+// Generic apps pick one of several instances by what its ES Measurement says it measures
+function compareMeasurements(
+  previous: Characteristic,
+  current: Characteristic
+): SchemaChange[] {
+  if (
+    !previous.measurement ||
+    JSON.stringify(previous.measurement) === JSON.stringify(current.measurement)
+  ) {
+    return [];
+  }
+  const currentMeasurement = current.measurement
+    ? describeMeasurement(current.measurement)
+    : "nothing";
+  return [
+    createBreakingChange(
+      current.key,
+      `${current.key} measured ${describeMeasurement(previous.measurement)} and now ${currentMeasurement}, so apps that pick it by its measurement read another value`
+    ),
+  ];
+}
+
 function compareCharacteristic(
   previous: Characteristic,
   current: Characteristic
@@ -356,7 +380,41 @@ function compareCharacteristic(
     ...compareRanges(previous, current),
     ...compareLengths(previous, current),
     ...compareIntervals(previous, current),
+    ...compareMeasurements(previous, current),
   ];
+}
+
+// The app finds a repeated SIG characteristic by its place among those with its UUID
+function compareInstances(
+  previous: DeviceSchema,
+  current: DeviceSchema
+): SchemaChange[] {
+  const previousInstances = findInstances(previous.characteristics);
+  const currentInstances = findInstances(current.characteristics);
+  const previousByKey = new Map(
+    previous.characteristics.map((characteristic) => [
+      characteristic.key,
+      characteristic,
+    ])
+  );
+  return current.characteristics.flatMap((characteristic) => {
+    const { key } = characteristic;
+    const previousCharacteristic = previousByKey.get(key);
+    const previousInstance = previousInstances.get(key);
+    const currentInstance = currentInstances.get(key);
+    const isSameAddress =
+      previousCharacteristic?.uuid === characteristic.uuid &&
+      previousCharacteristic.serviceName === characteristic.serviceName;
+    if (!isSameAddress || previousInstance === currentInstance) {
+      return [];
+    }
+    return [
+      createBreakingChange(
+        key,
+        `${key} is now instance ${currentInstance} of its UUID instead of ${previousInstance}, so apps built for one firmware read another characteristic on the other`
+      ),
+    ];
+  });
 }
 
 function compareServices(
@@ -417,6 +475,7 @@ export function compareSchemas(
   );
   return [
     ...compareServices(previous, current),
+    ...compareInstances(previous, current),
     ...previous.characteristics.flatMap((characteristic) => {
       const currentCharacteristic = currentByKey.get(characteristic.key);
       if (!currentCharacteristic) {

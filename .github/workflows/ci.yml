@@ -56,6 +56,42 @@ jobs:
       - name: The generated GATT tables build on Zephyr
         run: west build -b nrf52840dk/nrf52840 -d build fyrmira-schema/examples/zephyr
 
+  babblesim:
+    runs-on: ubuntu-latest
+    env:
+      BSIM_OUT_PATH: ${{ github.workspace }}/tools/bsim
+      BSIM_COMPONENTS_PATH: ${{ github.workspace }}/tools/bsim/components
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: fyrmira-schema
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: fyrmira-schema/package-lock.json
+      - run: npm ci
+        working-directory: fyrmira-schema
+      - run: node dist/cli.js examples/station.yaml --out examples/generated
+        working-directory: fyrmira-schema
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # The simulated nRF52 is a 32-bit Linux program
+      - run: sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib
+      - uses: zephyrproject-rtos/action-zephyr-setup@v1
+        with:
+          app-path: fyrmira-schema
+          manifest-file-name: examples/zephyr/west.yml
+          toolchains: arm-zephyr-eabi
+      - run: make -C tools/bsim everything -j "$(nproc)"
+      - name: The station and a tester build for the simulated nRF52
+        run: |
+          west build -b nrf52_bsim -d build-station fyrmira-schema/examples/zephyr
+          west build -b nrf52_bsim -d build-tester fyrmira-schema/test/bsim
+      - name: The tester reads, writes, subscribes and pairs over the simulated radio
+        run: fyrmira-schema/test/bsim/run.sh "$PWD/build-station/zephyr/zephyr.exe" "$PWD/build-tester/zephyr/zephyr.exe"
+
   esp-idf:
     runs-on: ubuntu-latest
     strategy:

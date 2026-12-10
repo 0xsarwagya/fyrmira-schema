@@ -1,19 +1,24 @@
 import { isDecoded } from "./c-codecs.ts";
 import type { ValueCharacteristic } from "./c-values.ts";
 import { formatMacroPrefix } from "./c-values.ts";
+import type { FixedDescriptor } from "./descriptors.ts";
 import {
+  encodePresentationFormat,
   findPresentationFormat,
+  listEnvironmentalDescriptors,
   PRESENTATION_FORMAT_UUID,
   USER_DESCRIPTION_UUID,
 } from "./descriptors.ts";
 import {
+  declareDescriptorStruct,
+  declareFixedDescriptor,
   declareStoredValue,
   declareValueStruct,
   findLongestByteLength,
   formatCString,
+  formatDescriptorName,
   formatFunctionPrefix,
   formatGeneratedNote,
-  formatPresentationBytes,
   formatSignature,
   listDecodeAndCallBack,
   listEncodeInto,
@@ -26,7 +31,6 @@ import { formatShortUuid, isPushed, isWritable } from "./value-types.ts";
 
 const ACCESS_PARAMETERS =
   "uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg";
-const PRESENTATION_FORMAT_LENGTH = 7;
 
 // NimBLE reads a pushed value through its access callback, so it keeps those too
 function isStored(characteristic: Characteristic) {
@@ -58,19 +62,36 @@ function formatAccessName(characteristic: Characteristic, deviceName: string) {
     : `${deviceName}_read_value`;
 }
 
-function listDescriptors(characteristic: Characteristic, deviceName: string) {
+// The presentation format and the Environmental Sensing descriptors are constant bytes
+function listFixedDescriptors(
+  characteristic: Characteristic
+): FixedDescriptor[] {
   const presentation = findPresentationFormat(characteristic);
+  return [
+    ...(presentation
+      ? [
+          {
+            name: "presentation",
+            shortUuid: PRESENTATION_FORMAT_UUID,
+            bytes: encodePresentationFormat(presentation),
+          },
+        ]
+      : []),
+    ...listEnvironmentalDescriptors(characteristic),
+  ];
+}
+
+function listDescriptors(characteristic: Characteristic, deviceName: string) {
   return [
     ...(characteristic.description
       ? [
           `{ .uuid = BLE_UUID16_DECLARE(${formatShortUuid(USER_DESCRIPTION_UUID)}), .att_flags = BLE_ATT_F_READ, .access_cb = ${deviceName}_read_description, .arg = (void *)${formatCString(characteristic.description)} },`,
         ]
       : []),
-    ...(presentation
-      ? [
-          `{ .uuid = BLE_UUID16_DECLARE(${formatShortUuid(PRESENTATION_FORMAT_UUID)}), .att_flags = BLE_ATT_F_READ, .access_cb = ${deviceName}_read_presentation, .arg = (void *)${formatFunctionPrefix(characteristic, deviceName)}_presentation },`,
-        ]
-      : []),
+    ...listFixedDescriptors(characteristic).map(
+      (descriptor) =>
+        `{ .uuid = BLE_UUID16_DECLARE(${formatShortUuid(descriptor.shortUuid)}), .att_flags = BLE_ATT_F_READ, .access_cb = ${deviceName}_read_descriptor, .arg = (void *)&${formatDescriptorName(characteristic, descriptor, deviceName)} },`
+    ),
   ];
 }
 
@@ -134,8 +155,8 @@ function declareSharedFunctions(
 ) {
   const storedCharacteristics =
     listValueCharacteristics(characteristics).filter(isStored);
-  const hasPresentation = characteristics.some(
-    (characteristic) => findPresentationFormat(characteristic) !== undefined
+  const hasFixedDescriptor = characteristics.some(
+    (characteristic) => listFixedDescriptors(characteristic).length > 0
   );
   const hasDescription = characteristics.some(
     (characteristic) => characteristic.description !== undefined
@@ -192,13 +213,15 @@ function declareSharedFunctions(
           "",
         ]
       : []),
-    ...(hasPresentation
+    ...(hasFixedDescriptor
       ? [
-          `static int ${deviceName}_read_presentation(${ACCESS_PARAMETERS})`,
+          ...declareDescriptorStruct(deviceName),
+          `static int ${deviceName}_read_descriptor(${ACCESS_PARAMETERS})`,
           "{",
           "\t(void)conn_handle;",
           "\t(void)attr_handle;",
-          `\treturn os_mbuf_append(ctxt->om, arg, ${PRESENTATION_FORMAT_LENGTH}) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;`,
+          `\tconst struct ${deviceName}_descriptor *descriptor = arg;`,
+          "\treturn os_mbuf_append(ctxt->om, descriptor->bytes, descriptor->length) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;",
           "}",
           "",
         ]
@@ -220,7 +243,6 @@ function declareCharacteristicState(
   deviceName: string
 ) {
   const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
-  const presentation = findPresentationFormat(characteristic);
   return [
     ...(characteristic.kind !== "command" && isStored(characteristic)
       ? declareStoredValue(characteristic, deviceName)
@@ -228,12 +250,9 @@ function declareCharacteristicState(
     ...(isPushed(characteristic)
       ? [`static uint16_t ${functionPrefix}_handle;`, ""]
       : []),
-    ...(presentation
-      ? [
-          `static const uint8_t ${functionPrefix}_presentation[${PRESENTATION_FORMAT_LENGTH}] = { ${formatPresentationBytes(presentation)} };`,
-          "",
-        ]
-      : []),
+    ...listFixedDescriptors(characteristic).flatMap((descriptor) =>
+      declareFixedDescriptor(characteristic, descriptor, deviceName)
+    ),
   ];
 }
 
@@ -360,7 +379,7 @@ export function generateNimbleGatt(
   const { deviceName, characteristics } = schema;
   return [
     formatGeneratedNote(schemaFileName),
-    `/* NimBLE GATT services for ${deviceName} on ESP-IDF: call ${deviceName}_nimble_register(), and don't also register ble_svc_bas or ble_svc_dis */`,
+    `/* NimBLE GATT services for ${deviceName} on ESP-IDF: call ${deviceName}_nimble_register(), and don't also register NimBLE's own copy of a SIG service it holds, such as ble_svc_bas or ble_svc_dis */`,
     "",
     "#include <errno.h>",
     "#include <string.h>",

@@ -10,6 +10,13 @@ import {
   UUID_PATTERN,
 } from "./characteristic-reader.ts";
 import {
+  MAX_MEASUREMENT_SECONDS,
+  MAX_UNCERTAINTY_PERCENT,
+  MEASUREMENT_APPLICATIONS,
+  SAMPLING_FUNCTIONS,
+  UNCERTAINTY_STEP_PERCENT,
+} from "./descriptors.ts";
+import {
   FIRMWARE_UPDATE_KEY,
   SERVICE_KEY,
   SERVICES_KEY,
@@ -17,6 +24,7 @@ import {
 } from "./schema.ts";
 import type { StandardCharacteristic } from "./standard-characteristics.ts";
 import {
+  ENVIRONMENTAL_SENSING,
   STANDARD_CHARACTERISTICS,
   STANDARD_SERVICES,
 } from "./standard-characteristics.ts";
@@ -66,6 +74,44 @@ const DESCRIPTION = {
   type: "string",
   minLength: 1,
   maxLength: MAX_DESCRIPTION_LENGTH,
+};
+
+const MEASUREMENT_SECONDS = {
+  type: "integer",
+  minimum: 0,
+  maximum: MAX_MEASUREMENT_SECONDS,
+};
+const MEASUREMENT = {
+  description:
+    "What this value measures, sent in an ES Measurement descriptor (0x290C); a repeated characteristic needs one, different for each",
+  type: "object",
+  required: ["application"],
+  additionalProperties: false,
+  properties: {
+    application: {
+      description: "Where or what the value is measured",
+      enum: MEASUREMENT_APPLICATIONS,
+    },
+    sampling: {
+      description: "How samples become the value",
+      enum: SAMPLING_FUNCTIONS,
+    },
+    period: {
+      description: "The seconds the value covers; 0 means not in use",
+      ...MEASUREMENT_SECONDS,
+    },
+    update_interval: {
+      description: "The seconds between updates; 0 means not in use",
+      ...MEASUREMENT_SECONDS,
+    },
+    uncertainty: {
+      description: "The uncertainty in percent",
+      type: "number",
+      minimum: 0,
+      maximum: MAX_UNCERTAINTY_PERCENT,
+      multipleOf: UNCERTAINTY_STEP_PERCENT,
+    },
+  },
 };
 
 const STRUCT_FIELD = {
@@ -220,11 +266,16 @@ function describeStandardCharacteristic([standardName, definition]: [
         standard: { const: standardName },
         access: {
           ...describeAccess(definition.allowedAccess),
-          contains: { const: "read" },
+          allOf: definition.requiredAccess.map((access) => ({
+            contains: { const: access },
+          })),
         },
         security: describeSecurity(SECURITY_VALUES),
         description: DESCRIPTION,
         ...(isText && { max: TEXT_MAX }),
+        ...(definition.serviceName === ENVIRONMENTAL_SENSING && {
+          measurement: MEASUREMENT,
+        }),
       },
     },
   };

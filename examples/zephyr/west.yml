@@ -2,6 +2,8 @@ manifest:
   remotes:
     - name: zephyrproject-rtos
       url-base: https://github.com/zephyrproject-rtos
+  # BabbleSim lets CI run the GATT tables over a simulated radio
+  group-filter: [+babblesim]
   projects:
     - name: zephyr
       remote: zephyrproject-rtos
@@ -13,3 +15,16 @@ manifest:
           - hal_nordic
           - mbedtls
           - tf-psa-crypto
+          - nrf_hw_models
+          - bsim
+          - babblesim_base
+          - babblesim_ext_2G4_libPhyComv1
+          - babblesim_ext_2G4_phy_v1
+          - babblesim_ext_2G4_channel_NtNcable
+          - babblesim_ext_2G4_channel_multiatt
+          - babblesim_ext_2G4_modem_magic
+          - babblesim_ext_2G4_modem_BLE_simple
+          - babblesim_ext_2G4_device_burst_interferer
+          - babblesim_ext_2G4_device_WLAN_actmod
+          - babblesim_ext_2G4_device_playback
+          - babblesim_ext_libCryptov1

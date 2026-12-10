@@ -5,8 +5,7 @@ import {
   formatMacroPrefix,
   formatTypeName,
 } from "./c-values.ts";
-import type { PresentationFormat } from "./descriptors.ts";
-import { encodePresentationFormat } from "./descriptors.ts";
+import type { FixedDescriptor } from "./descriptors.ts";
 import type { Characteristic, DeviceSchema, Service } from "./value-types.ts";
 import { findMaxByteLength, hasFixedByteLength } from "./value-types.ts";
 
@@ -67,10 +66,6 @@ export function formatFunctionPrefix(
   return formatTypeName(characteristic.key, deviceName);
 }
 
-export function formatPresentationBytes(presentation: PresentationFormat) {
-  return encodePresentationFormat(presentation).map(formatHexByte).join(", ");
-}
-
 function formatInitialBytes(characteristic: ValueCharacteristic) {
   if (
     characteristic.kind !== "number" ||
@@ -110,6 +105,44 @@ export function declareValueStruct(deviceName: string) {
     `struct ${deviceName}_value {`,
     "\tuint8_t *bytes;",
     "\tuint16_t length;",
+    "};",
+    "",
+  ];
+}
+
+export function declareDescriptorStruct(deviceName: string) {
+  return [
+    `struct ${deviceName}_descriptor {`,
+    "\tconst uint8_t *bytes;",
+    "\tuint16_t length;",
+    "};",
+    "",
+  ];
+}
+
+export function formatDescriptorName(
+  characteristic: Characteristic,
+  descriptor: FixedDescriptor,
+  deviceName: string
+) {
+  return `${formatFunctionPrefix(characteristic, deviceName)}_${descriptor.name}`;
+}
+
+export function declareFixedDescriptor(
+  characteristic: Characteristic,
+  descriptor: FixedDescriptor,
+  deviceName: string
+) {
+  const descriptorName = formatDescriptorName(
+    characteristic,
+    descriptor,
+    deviceName
+  );
+  return [
+    `static const uint8_t ${descriptorName}_bytes[] = { ${descriptor.bytes.map(formatHexByte).join(", ")} };`,
+    `static const struct ${deviceName}_descriptor ${descriptorName} = {`,
+    `\t.bytes = ${descriptorName}_bytes,`,
+    `\t.length = sizeof ${descriptorName}_bytes,`,
     "};",
     "",
   ];

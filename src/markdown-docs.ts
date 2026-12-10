@@ -1,3 +1,4 @@
+import { describeMeasurement } from "./descriptors.ts";
 import { toPascalCase } from "./names.ts";
 import type {
   Characteristic,
@@ -60,10 +61,20 @@ function formatTableText(text: string) {
   return text.replaceAll("|", "\\|");
 }
 
+function formatStandard(characteristic: Characteristic) {
+  const { standard, measurement } = characteristic;
+  if (!standard) {
+    return "";
+  }
+  return measurement
+    ? ` (${standard.title}, measures ${describeMeasurement(measurement)})`
+    : ` (${standard.title})`;
+}
+
 function formatRow(characteristic: Characteristic, hasSecurityColumn: boolean) {
   const { key, standard, access, security, uuid, description } = characteristic;
   const cells = [
-    `\`${key}\`${standard ? ` (${standard.title})` : ""}${description ? `: ${formatTableText(description)}` : ""}`,
+    `\`${key}\`${formatStandard(characteristic)}${description ? `: ${formatTableText(description)}` : ""}`,
     describeType(characteristic),
     access.join(", "),
     formatRange(characteristic),
@@ -195,7 +206,7 @@ export function generateMarkdownDocs(
           "",
           ...enums.map(
             (characteristic) =>
-              `- \`${characteristic.key}\`: ${characteristic.values.map((value, index) => `${index} ${value}`).join(", ")}`
+              `- \`${characteristic.key}\`: ${characteristic.values.map((value, index) => `${index + (characteristic.firstCode ?? 0)} ${value}`).join(", ")}`
           ),
           "",
         ]

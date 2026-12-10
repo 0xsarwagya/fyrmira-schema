@@ -1,11 +1,17 @@
 import { isDecoded } from "./c-codecs.ts";
 import type { ValueCharacteristic } from "./c-values.ts";
 import { formatMacroPrefix } from "./c-values.ts";
-import { findPresentationFormat } from "./descriptors.ts";
 import {
+  findPresentationFormat,
+  listEnvironmentalDescriptors,
+} from "./descriptors.ts";
+import {
+  declareDescriptorStruct,
+  declareFixedDescriptor,
   declareStoredValue,
   declareValueStruct,
   formatCString,
+  formatDescriptorName,
   formatFunctionPrefix,
   formatGeneratedNote,
   formatHexByte,
@@ -86,6 +92,10 @@ function listAttributes(characteristic: Characteristic, deviceName: string) {
     ...(findPresentationFormat(characteristic)
       ? [`BT_GATT_CPF(&${functionPrefix}_presentation)`]
       : []),
+    ...listEnvironmentalDescriptors(characteristic).map(
+      (descriptor) =>
+        `BT_GATT_DESCRIPTOR(BT_UUID_DECLARE_16(${formatShortUuid(descriptor.shortUuid)}), BT_GATT_PERM_READ, ${deviceName}_read_descriptor, NULL, (void *)&${formatDescriptorName(characteristic, descriptor, deviceName)})`
+    ),
   ];
 }
 
@@ -162,7 +172,21 @@ function declareSharedFunctions(
 ) {
   const hasStoredValue = characteristics.some(isStoredForReads);
   const hasDecodedValue = characteristics.some(isDecoded);
+  const hasFixedDescriptor = characteristics.some(
+    (characteristic) => listEnvironmentalDescriptors(characteristic).length > 0
+  );
   return [
+    ...(hasFixedDescriptor
+      ? [
+          ...declareDescriptorStruct(deviceName),
+          `static ssize_t ${deviceName}_read_descriptor(struct bt_conn *conn, const struct bt_gatt_attr *attr, void *buf, uint16_t len, uint16_t offset)`,
+          "{",
+          `\tconst struct ${deviceName}_descriptor *descriptor = attr->user_data;`,
+          "\treturn bt_gatt_attr_read(conn, attr, buf, len, offset, descriptor->bytes, descriptor->length);",
+          "}",
+          "",
+        ]
+      : []),
     ...(hasStoredValue
       ? [
           ...declareValueStruct(deviceName),
@@ -419,7 +443,7 @@ export function generateZephyrGatt(
   );
   return [
     formatGeneratedNote(schemaFileName),
-    `/* Zephyr GATT services for ${deviceName}: build this file with CONFIG_BT_PERIPHERAL=y, and leave CONFIG_BT_BAS and CONFIG_BT_DIS off */`,
+    `/* Zephyr GATT services for ${deviceName}: build this file with CONFIG_BT_PERIPHERAL=y, and leave CONFIG_BT_BAS, CONFIG_BT_DIS, CONFIG_BT_HRS, CONFIG_BT_IAS and CONFIG_BT_TPS off */`,
     "",
     "#include <errno.h>",
     "#include <string.h>",
@@ -440,6 +464,11 @@ export function generateZephyrGatt(
       ),
     ...characteristics.flatMap((characteristic) =>
       declarePresentation(characteristic, deviceName)
+    ),
+    ...characteristics.flatMap((characteristic) =>
+      listEnvironmentalDescriptors(characteristic).flatMap((descriptor) =>
+        declareFixedDescriptor(characteristic, descriptor, deviceName)
+      )
     ),
     ...characteristics.flatMap((characteristic) =>
       declareWriteHandler(characteristic, deviceName)
