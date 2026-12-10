@@ -1,4 +1,4 @@
-import type { Characteristic } from "./value-types.ts";
+import type { Characteristic, ScaledNumber } from "./value-types.ts";
 
 // Fyrmira's base UUID; the first 32 bits come from the name, so reordering the schema keeps every UUID
 const UUID_TAIL = "6b1d-4c8e-9f2a-3e7d5c1b0a94";
@@ -9,6 +9,7 @@ const UNIT_WORDS = new Map<string, string>(
     "%RH": "percent",
     "°C": "celsius",
     "°F": "fahrenheit",
+    "°": "degrees",
     K: "kelvin",
     ms: "ms",
     s: "seconds",
@@ -32,6 +33,8 @@ const UNIT_WORDS = new Map<string, string>(
     bpm: "bpm",
     rpm: "rpm",
     ppm: "ppm",
+    "m/s": "metres_per_second",
+    "W/m²": "watts_per_square_metre",
   })
 );
 
@@ -160,13 +163,24 @@ function nameAfterKey(key: string) {
 }
 
 // The value a function receives, in the unit the schema gives: percent, celsius, ssid
+// Numbers, arrays and series carry a scale and a unit
+function findScaledNumber(
+  characteristic: Characteristic
+): ScaledNumber | undefined {
+  const { kind } = characteristic;
+  return kind === "number" || kind === "array" || kind === "series"
+    ? characteristic
+    : undefined;
+}
+
 export function nameValueInUnit(characteristic: Characteristic) {
   if (characteristic.kind === "bool") {
     return "on";
   }
-  if (characteristic.kind === "number" && characteristic.unit) {
+  const unit = findScaledNumber(characteristic)?.unit;
+  if (unit) {
     return avoidReservedWord(
-      UNIT_WORDS.get(characteristic.unit) ?? nameAfterKey(characteristic.key)
+      UNIT_WORDS.get(unit) ?? nameAfterKey(characteristic.key)
     );
   }
   return avoidReservedWord(nameAfterKey(characteristic.key));
@@ -175,10 +189,11 @@ export function nameValueInUnit(characteristic: Characteristic) {
 // The value as the firmware holds it before scaling: centi_celsius for i16 × 0.01 °C
 export function nameRawValue(characteristic: Characteristic) {
   const nameInUnit = nameValueInUnit(characteristic);
-  if (characteristic.kind !== "number" || characteristic.scale === 1) {
+  const scale = findScaledNumber(characteristic)?.scale ?? 1;
+  if (scale === 1) {
     return nameInUnit;
   }
-  return `${SCALE_PREFIXES.get(characteristic.scale) ?? "raw"}_${nameInUnit}`;
+  return `${SCALE_PREFIXES.get(scale) ?? "raw"}_${nameInUnit}`;
 }
 
 // A struct member keeps its schema name; its scale and unit go in a comment beside it

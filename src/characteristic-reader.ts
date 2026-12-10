@@ -3,11 +3,12 @@ import {
   formatBluetoothUuid,
   isBluetoothBaseUuid,
   STANDARD_CHARACTERISTICS,
+  STANDARD_SERVICES,
 } from "./standard-characteristics.ts";
 import type {
   Access,
   Characteristic,
-  NumberCharacteristic,
+  LimitedNumber,
   NumberTypeName,
   ScaledNumber,
   Security,
@@ -15,9 +16,10 @@ import type {
 } from "./value-types.ts";
 import {
   describeScaledNumber,
-  findStructByteLength,
+  findMaxByteLength,
   findTypeRangeInUnit,
   MAX_ATTRIBUTE_LENGTH,
+  MAX_FLAGS,
   NUMBER_TYPES,
 } from "./value-types.ts";
 
@@ -48,15 +50,36 @@ export const NAME_PATTERN = /^[a-z][a-z0-9_]*$/u;
 export const UUID_PATTERN =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/u;
 export const MAX_ENUM_VALUES = 256;
-const SHARED_FIELDS = ["type", "access", "security", "uuid"];
+export const MAX_DESCRIPTION_LENGTH = 100;
+export const STRUCT_FIELD_FIELDS = ["type", "scale", "unit", "min", "max"];
+const SHARED_FIELDS = [
+  "type",
+  "access",
+  "security",
+  "uuid",
+  "service",
+  "description",
+];
+const NUMBER_FIELDS = ["unit", "scale", "min", "max"];
+const CONTROL_CHARACTER_PATTERN = /\p{Cc}/u;
 
 export const FIELDS_BY_KIND: Record<Kind, string[]> = {
-  number: [...SHARED_FIELDS, "unit", "scale", "min", "max"],
+  number: [...SHARED_FIELDS, ...NUMBER_FIELDS],
   bool: SHARED_FIELDS,
   text: [...SHARED_FIELDS, "max"],
   command: SHARED_FIELDS,
   enum: [...SHARED_FIELDS, "values"],
   struct: [...SHARED_FIELDS, "fields", "scale", "unit"],
+  flags: [...SHARED_FIELDS, "bits"],
+  array: [...SHARED_FIELDS, ...NUMBER_FIELDS, "items", "length", "max_length"],
+  series: [
+    ...SHARED_FIELDS,
+    "unit",
+    "scale",
+    "items",
+    "max_length",
+    "interval",
+  ],
 };
 
 export function isFields(value: unknown): value is Fields {
@@ -145,7 +168,7 @@ function reportValuesOutside<Value extends string>(
 ) {
   if (values.some((item) => !allowedValues.values.includes(item))) {
     context.report(
-      `${context.key} ${allowedValues.reason}, so its ${fieldName} must be ${allowedValues.values.join(" or ")}`
+      `${context.key} ${allowedValues.reason}, so its ${fieldName} must be ${new Intl.ListFormat("en", { type: "disjunction" }).format(allowedValues.values)}`
     );
   }
 }
@@ -196,33 +219,32 @@ function readMaxLength({ key, fields, report }: ReaderContext) {
 }
 
 function reportRangeOutsideType(
-  characteristic: NumberCharacteristic,
+  name: string,
+  value: LimitedNumber,
   report: ReportProblem
 ) {
-  const { key, minimum, maximum } = characteristic;
-  const typeRange = findTypeRangeInUnit(characteristic);
+  const { minimum, maximum } = value;
+  const typeRange = findTypeRangeInUnit(value);
   if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
-    report(`${key} has min ${minimum} above max ${maximum}`);
+    report(`${name} has min ${minimum} above max ${maximum}`);
   }
   if (
     (minimum ?? typeRange.minimum) < typeRange.minimum ||
     (maximum ?? typeRange.maximum) > typeRange.maximum
   ) {
     report(
-      `${key} allows ${minimum ?? typeRange.minimum} to ${maximum ?? typeRange.maximum}, but a ${describeScaledNumber(characteristic)} holds only ${typeRange.minimum} to ${typeRange.maximum}`
+      `${name} allows ${minimum ?? typeRange.minimum} to ${maximum ?? typeRange.maximum}, but a ${describeScaledNumber(value)} holds only ${typeRange.minimum} to ${typeRange.maximum}`
     );
   }
 }
 
-function readNumber(
+// The scale, unit and limits shared by a number, an array's items and a struct's fields
+function readLimitedNumber(
   context: ReaderContext,
-  base: Base,
   type: NumberTypeName
-): NumberCharacteristic {
+): LimitedNumber {
   const { key, fields, report } = context;
-  const characteristic: NumberCharacteristic = {
-    kind: "number",
-    ...base,
+  const value: LimitedNumber = {
     type,
     scale:
       fields.scale === undefined ? 1 : readScale(key, fields.scale, report),
@@ -230,13 +252,39 @@ function readNumber(
     minimum: readNumberField(context, "min"),
     maximum: readNumberField(context, "max"),
   };
-  reportRangeOutsideType(characteristic, report);
-  return characteristic;
+  reportRangeOutsideType(key, value, report);
+  return value;
+}
+
+function readNumber(
+  context: ReaderContext,
+  base: Base,
+  type: NumberTypeName
+): Characteristic {
+  return { kind: "number", ...base, ...readLimitedNumber(context, type) };
+}
+
+function readNames(
+  { key, report }: ReaderContext,
+  names: unknown,
+  fieldName: string
+) {
+  const values = Array.isArray(names) ? names : [];
+  const badValues = values.filter((value) => !isName(value));
+  if (badValues.length > 0) {
+    report(
+      `${key} has ${fieldName} ${badValues.map((value) => JSON.stringify(value)).join(", ")}; each must be lower snake_case`
+    );
+  }
+  if (new Set(values).size !== values.length) {
+    report(`${key} lists the same ${fieldName} name twice`);
+  }
+  return values.map(String);
 }
 
 function readEnum(context: ReaderContext, base: Base): Characteristic {
-  const { key, fields, report } = context;
-  const values = Array.isArray(fields.values) ? fields.values : [];
+  const { key, report } = context;
+  const values = readNames(context, context.fields.values, "values");
   if (values.length === 0) {
     report(`${key} needs values, such as values: [off, eco, boost]`);
   }
@@ -245,16 +293,81 @@ function readEnum(context: ReaderContext, base: Base): Characteristic {
       `${key} has ${values.length} values; an enum is one byte, so it holds at most ${MAX_ENUM_VALUES}`
     );
   }
-  const badValues = values.filter((value) => !isName(value));
-  if (badValues.length > 0) {
+  return { kind: "enum", ...base, values };
+}
+
+function readFlags(context: ReaderContext, base: Base): Characteristic {
+  const { key, report } = context;
+  const bits = readNames(context, context.fields.bits, "bits");
+  if (bits.length === 0) {
+    report(`${key} needs bits, such as bits: [charging, low_battery, fault]`);
+  }
+  if (bits.length > MAX_FLAGS) {
     report(
-      `${key} has values ${badValues.map((value) => JSON.stringify(value)).join(", ")}; each must be lower snake_case`
+      `${key} has ${bits.length} bits; flags hold at most ${MAX_FLAGS}, one per bit of a u32`
     );
   }
-  if (new Set(values).size !== values.length) {
-    report(`${key} lists the same value twice`);
+  return { kind: "flags", ...base, bits };
+}
+
+function readItemType({ key, fields, report }: ReaderContext) {
+  if (Object.hasOwn(NUMBER_TYPES, String(fields.items))) {
+    return fields.items as NumberTypeName;
   }
-  return { kind: "enum", ...base, values: values.map(String) };
+  report(
+    `${key} needs items, the type of each value: one of ${Object.keys(NUMBER_TYPES).join(", ")}`
+  );
+  return "u8";
+}
+
+function readCount({ key, fields, report }: ReaderContext, fieldName: string) {
+  const count = fields[fieldName];
+  if (Number.isInteger(count) && Number(count) >= 1) {
+    return Number(count);
+  }
+  report(
+    `${key} has ${fieldName} ${JSON.stringify(count)}, which must be a whole number of items from 1`
+  );
+  return 1;
+}
+
+function readArray(context: ReaderContext, base: Base): Characteristic {
+  const { key, fields, report } = context;
+  const hasLength = fields.length !== undefined;
+  if (hasLength === (fields.max_length !== undefined)) {
+    report(
+      `${key} needs length for a fixed number of items or max_length for up to that many, such as length: 3`
+    );
+  }
+  const maxLength = readCount(context, hasLength ? "length" : "max_length");
+  return {
+    kind: "array",
+    ...base,
+    ...readLimitedNumber(context, readItemType(context)),
+    minLength: hasLength ? maxLength : 0,
+    maxLength,
+  };
+}
+
+function readInterval({ key, fields, report }: ReaderContext) {
+  const { interval } = fields;
+  if (Number.isInteger(interval) && Number(interval) >= 1) {
+    return Number(interval);
+  }
+  report(
+    `${key} needs interval, the milliseconds between samples as a whole number, such as interval: 100`
+  );
+  return 1;
+}
+
+function readSeries(context: ReaderContext, base: Base): Characteristic {
+  return {
+    kind: "series",
+    ...base,
+    ...readLimitedNumber(context, readItemType(context)),
+    maxLength: readCount(context, "max_length"),
+    interval: readInterval(context),
+  };
 }
 
 // A field written as a bare type shares the struct's scale and unit; a field in braces sets its own
@@ -277,12 +390,7 @@ function readStructField(
     context.report(`${fieldName} needs a type, such as ${name}: i16`);
     return undefined;
   }
-  reportUnknownFields(
-    fieldName,
-    fields,
-    ["type", "scale", "unit"],
-    context.report
-  );
+  reportUnknownFields(fieldName, fields, STRUCT_FIELD_FIELDS, context.report);
   if (fields.type === "bool") {
     return { name, kind: "bool" };
   }
@@ -292,18 +400,15 @@ function readStructField(
     );
     return undefined;
   }
+  const fieldContext = {
+    key: fieldName,
+    fields: { scale: defaults.scale, unit: defaults.unit, ...fields },
+    report: context.report,
+  };
   return {
     name,
     kind: "number",
-    type: fields.type as NumberTypeName,
-    scale:
-      fields.scale === undefined
-        ? (defaults.scale ?? 1)
-        : readScale(fieldName, fields.scale, context.report),
-    unit:
-      fields.unit === undefined
-        ? defaults.unit
-        : readUnit(fieldName, fields.unit, context.report),
+    ...readLimitedNumber(fieldContext, fields.type as NumberTypeName),
   };
 }
 
@@ -332,13 +437,44 @@ function readStruct(context: ReaderContext, base: Base): Characteristic {
       `${key} has two fields with the same name in TypeScript; rename one`
     );
   }
-  const byteLength = findStructByteLength(structFields);
-  if (byteLength > MAX_ATTRIBUTE_LENGTH) {
+  return { kind: "struct", ...base, fields: structFields };
+}
+
+function readDescription({ key, fields, report }: ReaderContext) {
+  const { description } = fields;
+  if (description === undefined) {
+    return;
+  }
+  if (
+    typeof description === "string" &&
+    description.trim().length > 0 &&
+    description.length <= MAX_DESCRIPTION_LENGTH &&
+    !CONTROL_CHARACTER_PATTERN.test(description)
+  ) {
+    return description;
+  }
+  report(
+    `${key} needs its description as one line of up to ${MAX_DESCRIPTION_LENGTH} characters in quotes, such as description: "Room temperature"`
+  );
+}
+
+function readServiceName(
+  { key, fields, report }: ReaderContext,
+  deviceName: string
+) {
+  const { service = deviceName } = fields;
+  if (!isName(service)) {
     report(
-      `${key} is ${byteLength} bytes; a characteristic holds at most ${MAX_ATTRIBUTE_LENGTH}`
+      `${key} has service ${JSON.stringify(service)}, which must be lower snake_case, such as service: settings`
+    );
+    return deviceName;
+  }
+  if (STANDARD_SERVICES.has(service)) {
+    report(
+      `${key} has service ${service}, the name of a SIG service; use standard: for SIG characteristics and another name for your own service`
     );
   }
-  return { kind: "struct", ...base, fields: structFields };
+  return service;
 }
 
 function readCustomBase(
@@ -356,7 +492,8 @@ function readCustomBase(
       fields.uuid === undefined
         ? formatUuid(`${deviceName}.${key}`)
         : readUuid(key, fields.uuid, report),
-    serviceName: deviceName,
+    serviceName: readServiceName(context, deviceName),
+    description: readDescription(context),
     line,
   };
 }
@@ -444,7 +581,30 @@ export const CUSTOM_TYPES = new Map<string, CustomType>([
   ],
   ["enum", { kind: "enum", defaultSecurity: "none", read: readEnum }],
   ["struct", { kind: "struct", defaultSecurity: "none", read: readStruct }],
+  ["flags", { kind: "flags", defaultSecurity: "none", read: readFlags }],
+  ["array", { kind: "array", defaultSecurity: "none", read: readArray }],
+  [
+    "series",
+    {
+      kind: "series",
+      defaultSecurity: "none",
+      allowedAccess: {
+        values: ["read", "notify", "indicate"],
+        reason: "is a series the device sends",
+      },
+      read: readSeries,
+    },
+  ],
 ]);
+
+function reportTooLong(characteristic: Characteristic, report: ReportProblem) {
+  const byteLength = findMaxByteLength(characteristic);
+  if (byteLength > MAX_ATTRIBUTE_LENGTH) {
+    report(
+      `${characteristic.key} can be ${byteLength} bytes; a characteristic holds at most ${MAX_ATTRIBUTE_LENGTH}`
+    );
+  }
+}
 
 function readCustomCharacteristic(
   context: ReaderContext,
@@ -489,7 +649,9 @@ function readCustomCharacteristic(
       customType.allowedAccess
     );
   }
-  return customType.read(context, base);
+  const characteristic = customType.read(context, base);
+  reportTooLong(characteristic, report);
+  return characteristic;
 }
 
 function readStandardCharacteristic(
@@ -508,7 +670,13 @@ function readStandardCharacteristic(
   reportUnknownFields(
     key,
     fields,
-    ["standard", "access", "security", ...(isText ? ["max"] : [])],
+    [
+      "standard",
+      "access",
+      "security",
+      "description",
+      ...(isText ? ["max"] : []),
+    ],
     report
   );
   const access = readAccess(context);
@@ -528,6 +696,7 @@ function readStandardCharacteristic(
     uuid: formatBluetoothUuid(definition.shortUuid),
     serviceName: definition.serviceName,
     standard: { title: definition.title, shortUuid: definition.shortUuid },
+    description: readDescription(context),
     line,
   };
   if (definition.value.kind === "text") {
@@ -538,8 +707,10 @@ function readStandardCharacteristic(
       maxLength: readMaxLength(context),
     };
   }
-  const { kind, ...value } = definition.value;
-  return { kind, ...base, ...value };
+  if (definition.value.kind === "enum") {
+    return { ...base, kind: "enum", values: definition.value.values };
+  }
+  return { ...base, ...definition.value };
 }
 
 export function readCharacteristic(

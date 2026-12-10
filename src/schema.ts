@@ -11,18 +11,23 @@ import {
 import { formatUuid, toCamelCase, toPascalCase } from "./names.ts";
 import {
   formatBluetoothUuid,
+  STANDARD_CHARACTERISTICS,
   STANDARD_SERVICES,
 } from "./standard-characteristics.ts";
 import type {
   Characteristic,
   DeviceSchema,
   FirmwareUpdate,
+  LimitedNumber,
   Service,
 } from "./value-types.ts";
 import {
   DEFAULT_NOTIFICATION_LENGTH,
+  describeScaledNumber,
   findMaxByteLength,
+  findTypeRangeInUnit,
   isPushed,
+  isWritable,
 } from "./value-types.ts";
 
 export interface SchemaProblem {
@@ -38,6 +43,7 @@ export interface ParsedSchema {
 
 export const FIRMWARE_UPDATE_KEY = "dfu";
 export const SERVICE_KEY = "service";
+export const SERVICES_KEY = "services";
 export const SUPPORTED_FIRMWARE_UPDATE: FirmwareUpdate = {
   transport: "mcumgr",
   bootloader: "mcuboot",
@@ -83,44 +89,65 @@ function readServiceUuid(fields: Fields, report: ReportProblem) {
   );
 }
 
+// An extra service's UUID seed has a slash, which no characteristic name has
+function formatServiceUuid(deviceName: string, serviceName: string) {
+  return serviceName === deviceName
+    ? formatUuid(deviceName)
+    : formatUuid(`${deviceName}/${serviceName}`);
+}
+
+function describeService(
+  name: string,
+  deviceName: string,
+  serviceUuids: Map<string, string>
+): Service {
+  const standardService = STANDARD_SERVICES.get(name);
+  if (standardService) {
+    return {
+      name,
+      title: standardService.title,
+      uuid: formatBluetoothUuid(standardService.shortUuid),
+      shortUuid: standardService.shortUuid,
+    };
+  }
+  return {
+    name,
+    title: toPascalCase(name),
+    uuid: serviceUuids.get(name) ?? formatServiceUuid(deviceName, name),
+  };
+}
+
+// The device's own service first, then its other services, then the SIG's
 function listServices(
   characteristics: Characteristic[],
   deviceName: string,
-  customServiceUuid: string
+  serviceUuids: Map<string, string>
 ): Service[] {
   const serviceNames = [
     ...new Set(
       characteristics.map((characteristic) => characteristic.serviceName)
     ),
   ];
+  const rank = (name: string) => {
+    if (name === deviceName) {
+      return 0;
+    }
+    return STANDARD_SERVICES.has(name) ? 2 : 1;
+  };
   return serviceNames
-    .map((name) => {
-      const standardService = STANDARD_SERVICES.get(name);
-      return standardService
-        ? {
-            name,
-            title: standardService.title,
-            uuid: formatBluetoothUuid(standardService.shortUuid),
-            shortUuid: standardService.shortUuid,
-          }
-        : { name, title: toPascalCase(deviceName), uuid: customServiceUuid };
-    })
-    .sort(
-      (first, second) =>
-        Number(first.name !== deviceName) - Number(second.name !== deviceName)
-    );
+    .sort((first, second) => rank(first) - rank(second))
+    .map((name) => describeService(name, deviceName, serviceUuids));
 }
 
 function findReusedUuids(
   characteristics: Characteristic[],
-  serviceUuid: string
+  serviceUuids: Map<string, string>
 ): SchemaProblem[] {
-  const keysByUuid = new Map<string, string>();
+  const keysByUuid = new Map(
+    [...serviceUuids].map(([name, uuid]) => [uuid, `the ${name} service`])
+  );
   return characteristics.flatMap((characteristic) => {
-    const earlierKey =
-      characteristic.uuid === serviceUuid
-        ? SERVICE_KEY
-        : keysByUuid.get(characteristic.uuid);
+    const earlierKey = keysByUuid.get(characteristic.uuid);
     keysByUuid.set(characteristic.uuid, characteristic.key);
     if (!earlierKey) {
       return [];
@@ -147,11 +174,80 @@ function warnAboutLongNotifications(
     }));
 }
 
+// A custom value named and measured like a SIG one is usually the same reading twice
+function warnAboutSigLookalikes(
+  characteristics: Characteristic[]
+): SchemaProblem[] {
+  return characteristics.flatMap((characteristic) => {
+    if (characteristic.standard || characteristic.kind !== "number") {
+      return [];
+    }
+    const words = characteristic.key.split("_");
+    const lookalike = [...STANDARD_CHARACTERISTICS].find(
+      ([candidateName, candidate]) =>
+        candidate.value.kind === "number" &&
+        candidate.value.unit === characteristic.unit &&
+        words.includes(candidateName.split("_")[0])
+    );
+    if (!lookalike) {
+      return [];
+    }
+    const [standardName, definition] = lookalike;
+    return [
+      {
+        line: characteristic.line,
+        message: `${characteristic.key} looks like the SIG's ${definition.title}; if it is the same reading, use standard: ${standardName} so any Bluetooth app can read it`,
+      },
+    ];
+  });
+}
+
+function describeOpenRange(name: string, value: LimitedNumber) {
+  const missingLimits = [
+    value.minimum === undefined && "min",
+    value.maximum === undefined && "max",
+  ].filter((limit) => typeof limit === "string");
+  if (missingLimits.length === 0) {
+    return [];
+  }
+  const typeRange = findTypeRangeInUnit(value);
+  return [
+    `${name} has no ${missingLimits.join(" or ")}, so the app can write anything a ${describeScaledNumber(value)} holds (${typeRange.minimum} to ${typeRange.maximum}); set ${missingLimits.join(" and ")} to what the firmware accepts`,
+  ];
+}
+
+function listOpenRanges(characteristic: Characteristic) {
+  if (characteristic.kind === "number" || characteristic.kind === "array") {
+    return describeOpenRange(characteristic.key, characteristic);
+  }
+  if (characteristic.kind !== "struct") {
+    return [];
+  }
+  return characteristic.fields.flatMap((field) =>
+    field.kind === "number"
+      ? describeOpenRange(`${characteristic.key}.${field.name}`, field)
+      : []
+  );
+}
+
+// A type's range is what it can store, not what the device should accept
+function warnAboutOpenRanges(
+  characteristics: Characteristic[]
+): SchemaProblem[] {
+  return characteristics.filter(isWritable).flatMap((characteristic) =>
+    listOpenRanges(characteristic).map((message) => ({
+      line: characteristic.line,
+      message,
+    }))
+  );
+}
+
 interface SchemaEntries {
   characteristics: Characteristic[];
   firmwareUpdate?: FirmwareUpdate;
   problems: SchemaProblem[];
-  serviceUuid: string;
+  serviceLines: Map<string, number>;
+  serviceUuids: Map<string, string>;
 }
 
 interface SchemaEntry {
@@ -166,8 +262,43 @@ type FindLine = (node: Node | null | undefined) => number;
 type ReadReservedEntry = (
   fields: Fields,
   report: ReportProblem,
-  entries: SchemaEntries
+  entries: SchemaEntries,
+  line: number,
+  deviceName: string
 ) => void;
+
+function readServices(
+  fields: Fields,
+  report: ReportProblem,
+  entries: SchemaEntries,
+  line: number
+) {
+  for (const [name, serviceFields] of Object.entries(fields)) {
+    if (!isName(name)) {
+      report(
+        `${SERVICES_KEY}.${name} must be lower snake_case, such as settings`
+      );
+      continue;
+    }
+    if (!isFields(serviceFields)) {
+      report(
+        `${SERVICES_KEY}.${name} needs its uuid in braces, such as ${name}: { uuid: "6e400001-b5a3-f393-e0a9-e50e24dcca9e" }`
+      );
+      continue;
+    }
+    reportUnknownFields(
+      `${SERVICES_KEY}.${name}`,
+      serviceFields,
+      ["uuid"],
+      report
+    );
+    entries.serviceUuids.set(
+      name,
+      readUuid(`${SERVICES_KEY}.${name}`, serviceFields.uuid, report)
+    );
+    entries.serviceLines.set(name, line);
+  }
+}
 
 const RESERVED_ENTRY_READERS = new Map<string, ReadReservedEntry>([
   [
@@ -178,11 +309,15 @@ const RESERVED_ENTRY_READERS = new Map<string, ReadReservedEntry>([
   ],
   [
     SERVICE_KEY,
-    (fields, report, entries) => {
-      entries.serviceUuid =
-        readServiceUuid(fields, report) ?? entries.serviceUuid;
+    (fields, report, entries, line, deviceName) => {
+      const uuid = readServiceUuid(fields, report);
+      if (uuid) {
+        entries.serviceUuids.set(deviceName, uuid);
+        entries.serviceLines.set(deviceName, line);
+      }
     },
   ],
+  [SERVICES_KEY, readServices],
 ]);
 
 function failWith(problems: SchemaProblem[]): ParsedSchema {
@@ -231,7 +366,7 @@ function readEntry(
   }
   const readReservedEntry = RESERVED_ENTRY_READERS.get(key);
   if (readReservedEntry) {
-    readReservedEntry(fields, report, entries);
+    readReservedEntry(fields, report, entries, line, deviceName);
     return;
   }
   reportClientNameClash(key, keysByClientName, report);
@@ -255,7 +390,8 @@ function readEntries(
 ): SchemaEntries {
   const entries: SchemaEntries = {
     characteristics: [],
-    serviceUuid: formatUuid(deviceName),
+    serviceUuids: new Map(),
+    serviceLines: new Map(),
     problems: [],
   };
   const keysByClientName = new Map<string, string>();
@@ -272,9 +408,41 @@ function readEntries(
     );
   }
   entries.problems.push(
-    ...findReusedUuids(entries.characteristics, entries.serviceUuid)
+    ...findUnusedServices(entries),
+    ...findReusedUuids(
+      entries.characteristics,
+      listServiceUuids(entries, deviceName)
+    )
   );
   return entries;
+}
+
+function findUnusedServices(entries: SchemaEntries): SchemaProblem[] {
+  const usedNames = new Set(
+    entries.characteristics.map((characteristic) => characteristic.serviceName)
+  );
+  return [...entries.serviceLines]
+    .filter(([name]) => !usedNames.has(name))
+    .map(([name, line]) => ({
+      line,
+      message: `The ${name} service has no characteristics; add service: ${name} to one or remove the service`,
+    }));
+}
+
+// Every custom service's UUID, given or generated, so none is reused
+function listServiceUuids(entries: SchemaEntries, deviceName: string) {
+  const customNames = new Set([
+    deviceName,
+    ...entries.characteristics
+      .map((characteristic) => characteristic.serviceName)
+      .filter((name) => !STANDARD_SERVICES.has(name)),
+  ]);
+  return new Map(
+    [...customNames].map((name) => [
+      name,
+      entries.serviceUuids.get(name) ?? formatServiceUuid(deviceName, name),
+    ])
+  );
 }
 
 export function parseSchema(source: string, deviceName: string): ParsedSchema {
@@ -310,19 +478,24 @@ export function parseSchema(source: string, deviceName: string): ParsedSchema {
   }
 
   const values = document.toJS() as Record<string, unknown>;
-  const { characteristics, firmwareUpdate, serviceUuid, problems } =
+  const { characteristics, firmwareUpdate, serviceUuids, problems } =
     readEntries(root, values, deviceName, findLine);
   if (problems.length > 0) {
     return failWith(problems.sort((first, second) => first.line - second.line));
   }
+  const warnings = [
+    ...warnAboutLongNotifications(characteristics),
+    ...warnAboutSigLookalikes(characteristics),
+    ...warnAboutOpenRanges(characteristics),
+  ];
   return {
     schema: {
       deviceName,
-      services: listServices(characteristics, deviceName, serviceUuid),
+      services: listServices(characteristics, deviceName, serviceUuids),
       characteristics,
       firmwareUpdate,
     },
     problems,
-    warnings: warnAboutLongNotifications(characteristics),
+    warnings: warnings.sort((first, second) => first.line - second.line),
   };
 }

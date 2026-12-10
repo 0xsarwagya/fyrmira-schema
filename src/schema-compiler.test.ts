@@ -56,6 +56,13 @@ function readSensorFile(
   );
 }
 
+function readSensorFileEndingWith(suffix: string, source = SENSOR_SCHEMA) {
+  return (
+    compileSensor(source).files.find((file) => file.path.endsWith(suffix))
+      ?.contents ?? ""
+  );
+}
+
 function firstSensorProblemOf(source: string) {
   return compileSensor(source).problems[0];
 }
@@ -69,8 +76,12 @@ function firstProblemOf(source: string) {
   return compileThermo(source).problems[0];
 }
 
-interface RecordedWrite {
+interface CharacteristicAddress {
   characteristicUuid: string;
+  serviceUuid: string;
+}
+
+interface RecordedWrite extends CharacteristicAddress {
   method: string;
   value: number[];
 }
@@ -89,8 +100,9 @@ function createRecordingTransport(
   const notifiedValue = () =>
     new DataView(new Uint8Array(notifiedBytes).buffer);
   const recordWrite =
-    (method: string) => (characteristicUuid: string, value: Uint8Array) => {
-      writes.push({ method, characteristicUuid, value: [...value] });
+    (method: string) =>
+    (characteristic: CharacteristicAddress, value: Uint8Array) => {
+      writes.push({ method, ...characteristic, value: [...value] });
       return Promise.resolve();
     };
   const unsubscribe = () => undefined;
@@ -99,7 +111,7 @@ function createRecordingTransport(
     write: recordWrite("write"),
     writeWithoutResponse: recordWrite("writeWithoutResponse"),
     subscribe: (
-      _characteristicUuid: string,
+      _characteristic: CharacteristicAddress,
       listener: (value: DataView) => void
     ) => {
       listener(notifiedValue());
@@ -288,11 +300,8 @@ test("a SIG characteristic used twice is refused", () => {
   );
 });
 
-test("a struct becomes a packed C struct checked against its wire size", () => {
-  assert.match(
-    readSensorFile("c"),
-    /^_Static_assert\(sizeof\(struct sensor_motion\) == 6, /mu
-  );
+test("a struct's wire size is the sum of its fields' sizes", () => {
+  assert.match(readSensorFile("c"), /^#define SENSOR_MOTION_MAX_BYTES 6$/mu);
 });
 
 test("the client decodes a notified struct field by field", async () => {
@@ -483,53 +492,454 @@ test("NimBLE writes to a secret need an encrypted link", () => {
   );
 });
 
-const WIRE_SCHEMA =
-  'sample: { type: struct, fields: { x: i16, moving: bool, gain: { type: f32, unit: "dB" }, count: { type: u32 } }, scale: 0.001, unit: "g", access: [write] }';
-const WIRE_PROGRAM = `#include <stdio.h>
-#include "wire.h"
+const VECTOR_SCHEMA = `sample: { type: struct, fields: { x: i16, moving: bool, gain: { type: f32, unit: "dB", min: -10, max: 10 }, count: { type: u32 } }, scale: 0.001, unit: "g", access: [read, write] }
+level: { type: i16, scale: 0.01, unit: "°C", min: -40, max: 85, access: [read, write] }
+status: { type: flags, bits: [charging, low_battery, fault, door_open, lid_open, tamper, overheat, underheat, service_due], access: [read, write] }
+thresholds: { type: array, items: i16, length: 3, scale: 0.01, unit: "°C", min: -40, max: 85, access: [read, write] }
+schedule: { type: array, items: u8, max_length: 24, min: 0, max: 100, access: [read, write] }
+label: { type: string, max: 8, access: [read, write] }
+mode: { type: enum, values: [off, eco, boost], access: [read, write] }
+samples: { type: series, items: i16, max_length: 4, interval: 10, scale: 0.01, unit: "°C", access: [notify] }
+`;
 
-int main(void) {
-\tconst struct wire_sample sample = { .x = -1234, .moving = true, .gain = 1.5f, .count = 70000 };
-\tconst unsigned char *bytes = (const unsigned char *)&sample;
-\tfor (size_t index = 0; index < sizeof sample; index++) {
-\t\tprintf("%d ", bytes[index]);
+// Encodes each vector with no arguments; decodes and re-encodes the bytes given after a key
+const VECTOR_PROGRAM = `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "vectors.h"
+
+#define MAX_BYTES 64
+
+static void print_bytes(const char *key, const uint8_t *bytes, int length)
+{
+\tprintf("%s", key);
+\tfor (int index = 0; index < length; index++) {
+\t\tprintf(" %d", bytes[index]);
 \t}
+\tprintf("\\n");
+}
+
+static void encode_vectors(void)
+{
+\tuint8_t bytes[MAX_BYTES];
+\tconst struct vectors_sample sample = { .x = -1234, .moving = true, .gain = 1.5f, .count = 70000 };
+\tprint_bytes("sample", bytes, vectors_sample_encode(bytes, &sample));
+\tprint_bytes("level", bytes, vectors_level_encode(bytes, -1234));
+\tprint_bytes("status", bytes, vectors_status_encode(bytes, VECTORS_STATUS_CHARGING | VECTORS_STATUS_SERVICE_DUE));
+\tconst int16_t thresholds[VECTORS_THRESHOLDS_LENGTH] = { -4000, 0, 8500 };
+\tprint_bytes("thresholds", bytes, vectors_thresholds_encode(bytes, thresholds));
+\tconst uint8_t schedule[] = { 0, 50, 100 };
+\tprint_bytes("schedule", bytes, vectors_schedule_encode(bytes, schedule, 3));
+\tprint_bytes("label", bytes, vectors_label_encode(bytes, "fyrmira"));
+\tprint_bytes("mode", bytes, vectors_mode_encode(bytes, VECTORS_MODE_BOOST));
+\tconst int16_t samples[] = { 2100, -50 };
+\tprint_bytes("samples", bytes, vectors_samples_encode(bytes, 7, samples, 2));
+}
+
+static int reencode(const char *key, const uint8_t *received, size_t length, uint8_t *bytes)
+{
+\tif (strcmp(key, "sample") == 0) {
+\t\tstruct vectors_sample sample;
+\t\tconst int error = vectors_sample_decode(received, length, &sample);
+\t\treturn error != 0 ? error : vectors_sample_encode(bytes, &sample);
+\t}
+\tif (strcmp(key, "level") == 0) {
+\t\tint16_t level;
+\t\tconst int error = vectors_level_decode(received, length, &level);
+\t\treturn error != 0 ? error : vectors_level_encode(bytes, level);
+\t}
+\tif (strcmp(key, "status") == 0) {
+\t\tuint16_t status;
+\t\tconst int error = vectors_status_decode(received, length, &status);
+\t\treturn error != 0 ? error : vectors_status_encode(bytes, status);
+\t}
+\tif (strcmp(key, "thresholds") == 0) {
+\t\tint16_t thresholds[VECTORS_THRESHOLDS_LENGTH];
+\t\tconst int error = vectors_thresholds_decode(received, length, thresholds);
+\t\treturn error != 0 ? error : vectors_thresholds_encode(bytes, thresholds);
+\t}
+\tif (strcmp(key, "schedule") == 0) {
+\t\tuint8_t schedule[VECTORS_SCHEDULE_MAX_LENGTH];
+\t\tsize_t count;
+\t\tconst int error = vectors_schedule_decode(received, length, schedule, &count);
+\t\treturn error != 0 ? error : vectors_schedule_encode(bytes, schedule, count);
+\t}
+\tif (strcmp(key, "label") == 0) {
+\t\tchar label[VECTORS_LABEL_MAX_LENGTH + 1];
+\t\tconst int error = vectors_label_decode(received, length, label);
+\t\treturn error != 0 ? error : vectors_label_encode(bytes, label);
+\t}
+\tenum vectors_mode mode;
+\tconst int error = vectors_mode_decode(received, length, &mode);
+\treturn error != 0 ? error : vectors_mode_encode(bytes, mode);
+}
+
+int main(int argc, char **argv)
+{
+\tif (argc < 2) {
+\t\tencode_vectors();
+\t\treturn 0;
+\t}
+\tuint8_t received[MAX_BYTES];
+\tsize_t length = 0;
+\tfor (int index = 2; index < argc; index++) {
+\t\treceived[length++] = (uint8_t)atoi(argv[index]);
+\t}
+\tuint8_t bytes[MAX_BYTES];
+\tconst int encoded = reencode(argv[1], received, length, bytes);
+\tif (encoded < 0) {
+\t\treturn 1;
+\t}
+\tprint_bytes(argv[1], bytes, encoded);
 \treturn 0;
 }
 `;
 
-async function writeStructBytesWithC(header: string) {
-  const folder = await mkdtemp(join(tmpdir(), "fyrmira-wire-"));
-  const programPath = join(folder, "wire.c");
-  const executablePath = join(folder, "wire");
-  await writeFile(join(folder, "wire.h"), header);
-  await writeFile(programPath, WIRE_PROGRAM);
+const WIRE_VECTORS = [
+  {
+    key: "sample",
+    appValue: { x: -1.234, moving: true, gain: 1.5, count: 70_000 },
+  },
+  { key: "level", appValue: -12.34 },
+  {
+    key: "status",
+    appValue: {
+      charging: true,
+      lowBattery: false,
+      fault: false,
+      doorOpen: false,
+      lidOpen: false,
+      tamper: false,
+      overheat: false,
+      underheat: false,
+      serviceDue: true,
+    },
+  },
+  { key: "thresholds", appValue: [-40, 0, 85] },
+  { key: "schedule", appValue: [0, 50, 100] },
+  { key: "label", appValue: "fyrmira" },
+  { key: "mode", appValue: "boost" },
+];
+const GAIN_OFFSET = 3;
+const ELEVEN_AS_F32 = [0x00, 0x00, 0x30, 0x41];
+const UNNAMED_FLAG = [0x00, 0x02];
+
+let vectorProgram: Promise<string> | undefined;
+
+async function compileVectorProgram() {
+  const folder = await mkdtemp(join(tmpdir(), "fyrmira-vectors-"));
+  const [header] = compileSchema(VECTOR_SCHEMA, "schema/vectors.yaml").files;
+  const programPath = join(folder, "vectors.c");
+  const executablePath = join(folder, "vectors");
+  await writeFile(join(folder, header.path), header.contents);
+  await writeFile(programPath, VECTOR_PROGRAM);
   execFileSync("cc", [
     "-std=c11",
     "-Wall",
+    "-Wextra",
     "-Werror",
+    "-pedantic",
     "-o",
     executablePath,
     programPath,
   ]);
-  return execFileSync(executablePath, { encoding: "utf8" })
-    .trim()
-    .split(" ")
-    .map(Number);
+  return executablePath;
 }
 
-test("the client writes a struct as the same bytes as the C struct", async () => {
-  const [header, client] = compileSchema(WIRE_SCHEMA, "schema/wire.yaml").files;
-  const { createWire } = await importClient(client.contents, "wire");
-  const writes: RecordedWrite[] = [];
-  await createWire(createRecordingTransport([], writes)).sample.write({
-    x: -1.234,
-    moving: true,
-    gain: 1.5,
-    count: 70_000,
+function parseVectorLines(output: string) {
+  return new Map(
+    output
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const [key, ...bytes] = line.split(" ");
+        return [key, bytes.map(Number)];
+      })
+  );
+}
+
+async function runVectorProgram(programArguments: string[] = []) {
+  vectorProgram ??= compileVectorProgram();
+  const output = execFileSync(await vectorProgram, programArguments, {
+    encoding: "utf8",
   });
-  assert.deepEqual(
-    writes[0].value,
-    await writeStructBytesWithC(header.contents)
+  return parseVectorLines(output);
+}
+
+async function encodeWithFirmware(key: string) {
+  return (await runVectorProgram()).get(key) ?? [];
+}
+
+async function reencodeWithFirmware(key: string, bytes: number[]) {
+  const output = await runVectorProgram([key, ...bytes.map(String)]);
+  return output.get(key) ?? [];
+}
+
+async function loadVectorClient(notifiedBytes: number[] = []) {
+  const client = compileSchema(VECTOR_SCHEMA, "schema/vectors.yaml").files.find(
+    (file) => file.language === "typescript"
+  );
+  const { createVectors } = await importClient(
+    client?.contents ?? "",
+    "vectors"
+  );
+  const writes: RecordedWrite[] = [];
+  return {
+    vectors: createVectors(createRecordingTransport(notifiedBytes, writes)),
+    writes,
+  };
+}
+
+async function writeWithClient(key: string, appValue: unknown) {
+  const { vectors, writes } = await loadVectorClient();
+  await vectors[key].write(appValue);
+  return writes[0].value;
+}
+
+for (const { key, appValue } of WIRE_VECTORS) {
+  test(`the client writes ${key} as the bytes the firmware encodes`, async () => {
+    assert.deepEqual(
+      await writeWithClient(key, appValue),
+      await encodeWithFirmware(key)
+    );
+  });
+
+  test(`the firmware decodes the client's ${key} and encodes the same bytes`, async () => {
+    const clientBytes = await writeWithClient(key, appValue);
+    assert.deepEqual(await reencodeWithFirmware(key, clientBytes), clientBytes);
+  });
+
+  test(`the client reads the ${key} the firmware encodes`, async () => {
+    const { vectors } = await loadVectorClient(await encodeWithFirmware(key));
+    assert.deepEqual(await vectors[key].read(), appValue);
+  });
+}
+
+test("the client decodes a series the firmware encodes", async () => {
+  const { vectors } = await loadVectorClient(
+    await encodeWithFirmware("samples")
+  );
+  const series = await new Promise((resolve) =>
+    vectors.samples.subscribe(resolve)
+  );
+  assert.deepEqual(series, { sequence: 7, samples: [21, -0.5] });
+});
+
+test("the firmware refuses a struct field above its max", async () => {
+  const bytes = await encodeWithFirmware("sample");
+  bytes.splice(GAIN_OFFSET, ELEVEN_AS_F32.length, ...ELEVEN_AS_F32);
+  await assert.rejects(reencodeWithFirmware("sample", bytes));
+});
+
+test("the firmware refuses a flag bit that has no name", async () => {
+  await assert.rejects(reencodeWithFirmware("status", UNNAMED_FLAG));
+});
+
+test("the client refuses an array of the wrong length", async () => {
+  const { vectors } = await loadVectorClient();
+  assert.throws(
+    () => vectors.thresholds.write([1, 2]),
+    /thresholds needs 3 values, got 2/u
+  );
+});
+
+const SERVICES_SCHEMA = `${SENSOR_SCHEMA}interval: { type: u16, unit: "ms", min: 100, max: 60000, access: [read, write], service: settings }
+services: { settings: { uuid: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E" } }
+`;
+
+test("the client finds a characteristic in the service it names", async () => {
+  const { createSensor } = await importClient(
+    readSensorFile("typescript", SERVICES_SCHEMA),
+    "sensor"
+  );
+  const writes: RecordedWrite[] = [];
+  await createSensor(createRecordingTransport([], writes)).interval.write(200);
+  assert.equal(writes[0].serviceUuid, "6e400001-b5a3-f393-e0a9-e50e24dcca9e");
+});
+
+test("a service of your own gets its own GATT table in Zephyr", () => {
+  assert.match(
+    readSensorFileEndingWith("_zephyr.c", SERVICES_SCHEMA),
+    /^BT_GATT_SERVICE_DEFINE\(sensor_settings_service,$/mu
+  );
+});
+
+test("a SIG service named in service: is refused", () => {
+  assert.match(
+    firstSensorProblemOf(
+      "level: { type: u8, access: [read], service: battery }"
+    ).message,
+    /the name of a SIG service/u
+  );
+});
+
+test("a service with no characteristics is refused", () => {
+  assert.match(
+    firstSensorProblemOf(
+      `${SENSOR_SCHEMA}services: { spare: { uuid: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E" } }\n`
+    ).message,
+    /The spare service has no characteristics/u
+  );
+});
+
+test("an array needs length or max_length", () => {
+  assert.match(
+    firstSensorProblemOf("levels: { type: array, items: u8, access: [read] }")
+      .message,
+    /levels needs length for a fixed number of items or max_length/u
+  );
+});
+
+test("a series the app can write is refused", () => {
+  assert.match(
+    firstSensorProblemOf(
+      "trace: { type: series, items: i16, max_length: 8, interval: 10, access: [write] }"
+    ).message,
+    /trace is a series the device sends, so its access must be read, notify, or indicate/u
+  );
+});
+
+test("a description becomes a user description descriptor in Zephyr", () => {
+  const source = `${SENSOR_SCHEMA.replace("access: [read, write] }", 'access: [read, write], description: "Power mode" }')}`;
+  assert.match(
+    readSensorFileEndingWith("_zephyr.c", source),
+    /^\tBT_GATT_CUD\("Power mode", BT_GATT_PERM_READ\),$/mu
+  );
+});
+
+test("a description becomes a user description descriptor in NimBLE", () => {
+  const source = `${SENSOR_SCHEMA.replace("access: [read, write] }", 'access: [read, write], description: "Power mode" }')}`;
+  assert.match(
+    readSensorFileEndingWith("_nimble.c", source),
+    /BLE_UUID16_DECLARE\(0x2901\).*\(void \*\)"Power mode"/u
+  );
+});
+
+test("a quote in a description is escaped in the C string", () => {
+  const source = `${SENSOR_SCHEMA.replace("access: [read, write] }", "access: [read, write], description: 'Say \"hi\"' }")}`;
+  assert.match(
+    readSensorFileEndingWith("_zephyr.c", source),
+    /BT_GATT_CUD\("Say \\"hi\\"", /u
+  );
+});
+
+test("a number in a SIG unit gets a presentation format with that unit", () => {
+  assert.match(
+    readSensorFileEndingWith("_zephyr.c", SERVICES_SCHEMA),
+    /\.unit = 0x2703,/u
+  );
+});
+
+test("Zephyr notifies a value through its value attribute", () => {
+  assert.match(
+    readSensorFileEndingWith("_zephyr.c"),
+    /bt_gatt_notify\(NULL, &sensor_service\.attrs\[2\], /u
+  );
+});
+
+test("Zephyr indicates a value after descriptors through its value attribute", () => {
+  assert.match(
+    readSensorFileEndingWith("_zephyr.c"),
+    /\.attr = &sensor_service\.attrs\[12\],/u
+  );
+});
+
+test("Zephyr refuses a write at an offset", () => {
+  assert.match(
+    readSensorFileEndingWith("_zephyr.c"),
+    /BT_GATT_ERR\(BT_ATT_ERR_INVALID_OFFSET\)/u
+  );
+});
+
+test("NimBLE registers the device's services", () => {
+  assert.match(
+    readSensorFileEndingWith("_nimble.c"),
+    /ble_gatts_add_svcs\(sensor_services\)/u
+  );
+});
+
+test("the client reads a SIG wind speed in metres per second", async () => {
+  const { createSensor } = await importClient(
+    readSensorFile(
+      "typescript",
+      "wind: { standard: true_wind_speed, access: [read] }"
+    ),
+    "sensor"
+  );
+  const sensor = createSensor(createRecordingTransport([0xe8, 0x03], []));
+  assert.equal(await sensor.wind.read(), 10);
+});
+
+test("the client reads the SIG's not-known humidity as undefined", async () => {
+  const { createSensor } = await importClient(
+    readSensorFile(
+      "typescript",
+      "humidity: { standard: humidity, access: [read] }"
+    ),
+    "sensor"
+  );
+  const sensor = createSensor(createRecordingTransport([0xff, 0xff], []));
+  assert.equal(await sensor.humidity.read(), undefined);
+});
+
+test("a writable number without limits carries a warning", () => {
+  const { warnings } = compileSensor("level: { type: u8, access: [write] }");
+  assert.match(warnings[0].message, /level has no min or max/u);
+});
+
+test("a value that looks like a SIG characteristic carries a warning", () => {
+  const { warnings } = compileSensor(
+    'room_temperature: { type: i16, scale: 0.01, unit: "°C", access: [read] }'
+  );
+  assert.match(warnings[0].message, /use standard: temperature/u);
+});
+
+test("a readable string made longer is a breaking change", () => {
+  const longer = SENSOR_SCHEMA.replace("max: 16", "max: 32");
+  assert.equal(findSensorChanges(longer)[0].isBreaking, true);
+});
+
+test("a write-only secret made longer is a compatible change", () => {
+  const longer = SENSOR_SCHEMA.replace("max: 64", "max: 128");
+  assert.equal(findSensorChanges(longer)[0].isBreaking, false);
+});
+
+test("a characteristic moved to another service is a breaking change", () => {
+  const moved = SENSOR_SCHEMA.replace(
+    "access: [read, write] }",
+    "access: [read, write], service: settings }"
+  );
+  assert.equal(findSensorChanges(moved)[0].isBreaking, true);
+});
+
+test("a narrower range on a writable struct field is a breaking change", () => {
+  const shipped =
+    "gain: { type: struct, fields: { left: { type: i8, min: -10, max: 10 } }, access: [write] }";
+  const narrower = shipped.replace("max: 10", "max: 5");
+  assert.equal(
+    findSchemaChanges(shipped, narrower, "schema/sensor.yaml").changes[0]
+      .isBreaking,
+    true
+  );
+});
+
+test("a new flag bit is a compatible change", () => {
+  const shipped = "status: { type: flags, bits: [charging], access: [read] }";
+  const extended = shipped.replace("[charging]", "[charging, fault]");
+  assert.equal(
+    findSchemaChanges(shipped, extended, "schema/sensor.yaml").changes[0]
+      .isBreaking,
+    false
+  );
+});
+
+test("a series sampled at a new interval is a breaking change", () => {
+  const shipped =
+    "trace: { type: series, items: i16, max_length: 8, interval: 10, access: [notify] }";
+  const slower = shipped.replace("interval: 10", "interval: 20");
+  assert.equal(
+    findSchemaChanges(shipped, slower, "schema/sensor.yaml").changes[0]
+      .isBreaking,
+    true
   );
 });

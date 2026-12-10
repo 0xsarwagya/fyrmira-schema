@@ -2,6 +2,8 @@ import { toPascalCase } from "./names.ts";
 import type {
   Characteristic,
   DeviceSchema,
+  FlagsCharacteristic,
+  LimitedNumber,
   Service,
   StructCharacteristic,
 } from "./value-types.ts";
@@ -15,11 +17,19 @@ import {
   formatRawHex,
   formatShortUuid,
   NUMBER_TYPES,
+  SERIES_SEQUENCE_TYPE,
   SMP_CHARACTERISTIC_UUID,
   SMP_SERVICE_UUID,
 } from "./value-types.ts";
 
 const EXAMPLE_RAW_VALUE = 1234;
+const NUMBER_KINDS: Characteristic["kind"][] = [
+  "number",
+  "struct",
+  "flags",
+  "array",
+  "series",
+];
 
 const SECURITY_NOTES = {
   encrypted:
@@ -28,23 +38,32 @@ const SECURITY_NOTES = {
     "- **authenticated**: pairing must also be protected against a man in the middle. Which pairing method the phone and the device use depends on the device's display and buttons.",
 };
 
-function formatRange(characteristic: Characteristic) {
-  if (characteristic.kind !== "number") {
-    return "";
-  }
-  const { minimum, maximum } = findRangeInUnit(characteristic);
-  const range = [`${minimum} to ${maximum}`, characteristic.unit]
+function formatNumberRange(value: LimitedNumber) {
+  const { minimum, maximum } = findRangeInUnit(value);
+  const range = [`${minimum} to ${maximum}`, value.unit]
     .filter(Boolean)
     .join(" ");
-  return characteristic.unknownRawValue === undefined
+  return value.unknownRawValue === undefined
     ? range
-    : `${range}; ${formatRawHex(characteristic.unknownRawValue, characteristic.type)} means not known`;
+    : `${range}; ${formatRawHex(value.unknownRawValue, value.type)} means not known`;
+}
+
+function formatRange(characteristic: Characteristic) {
+  const hasRange =
+    characteristic.kind === "number" ||
+    characteristic.kind === "array" ||
+    characteristic.kind === "series";
+  return hasRange ? formatNumberRange(characteristic) : "";
+}
+
+function formatTableText(text: string) {
+  return text.replaceAll("|", "\\|");
 }
 
 function formatRow(characteristic: Characteristic, hasSecurityColumn: boolean) {
-  const { key, standard, access, security, uuid } = characteristic;
+  const { key, standard, access, security, uuid, description } = characteristic;
   const cells = [
-    `\`${key}\`${standard ? ` (${standard.title})` : ""}`,
+    `\`${key}\`${standard ? ` (${standard.title})` : ""}${description ? `: ${formatTableText(description)}` : ""}`,
     describeType(characteristic),
     access.join(", "),
     formatRange(characteristic),
@@ -83,18 +102,26 @@ function describeService(
 function describeStruct(characteristic: StructCharacteristic) {
   let offset = 0;
   const rows = characteristic.fields.map((field) => {
-    const row = `| \`${field.name}\` | ${offset} | ${field.kind === "bool" ? "bool" : describeScaledNumber(field)} |`;
+    const cells =
+      field.kind === "bool"
+        ? ["bool", ""]
+        : [describeScaledNumber(field), formatNumberRange(field)];
+    const row = `| \`${field.name}\` | ${offset} | ${cells.join(" | ")} |`;
     offset += findFieldByteLength(field);
     return row;
   });
   return [
     `### \`${characteristic.key}\`, ${findStructByteLength(characteristic.fields)} bytes`,
     "",
-    "| Field | Offset | Type |",
-    "| --- | --- | --- |",
+    "| Field | Offset | Type | Range |",
+    "| --- | --- | --- | --- |",
     ...rows,
     "",
   ];
+}
+
+function describeFlags(characteristic: FlagsCharacteristic) {
+  return `- \`${characteristic.key}\`: ${characteristic.bits.map((bit, index) => `bit ${index} ${bit}`).join(", ")}`;
 }
 
 function describeWireFormat(characteristics: Characteristic[]) {
@@ -110,7 +137,7 @@ function describeWireFormat(characteristics: Characteristic[]) {
     scaledExample?.kind === "number" &&
     `- A scaled value travels as a whole number: \`${scaledExample.key}\` sends ${EXAMPLE_RAW_VALUE} for ${[convertToUnit(EXAMPLE_RAW_VALUE, scaledExample.scale), scaledExample.unit].filter(Boolean).join(" ")}.`;
   return [
-    (hasKind("number") || hasKind("struct")) && "- Numbers are little-endian.",
+    NUMBER_KINDS.some(hasKind) && "- Numbers are little-endian.",
     scaledLine,
     hasKind("bool") && "- A bool is one byte, 0 or 1.",
     hasKind("text") && "- Strings and secrets are UTF-8, with no terminator.",
@@ -118,6 +145,12 @@ function describeWireFormat(characteristics: Characteristic[]) {
       "- An enum is one byte: the position of its value in the list, from 0.",
     hasKind("struct") &&
       "- A struct’s fields follow each other in order, with no padding.",
+    hasKind("flags") &&
+      "- Flags are one unsigned number, 1, 2 or 4 bytes wide for up to 8, 16 or 32 names; bit 0 is the first name. Bits without a name stay 0.",
+    hasKind("array") &&
+      "- An array’s values follow each other with no count in front; the length of the write or read says how many there are.",
+    hasKind("series") &&
+      `- A series notification starts with a ${SERIES_SEQUENCE_TYPE} sequence, the number of samples the device sent before this notification’s first one, then the samples in order, one interval apart.`,
     hasKind("command") && "- A command is a write of one byte, 0x01.",
   ].filter((line) => typeof line === "string");
 }
@@ -138,6 +171,9 @@ export function generateMarkdownDocs(
   const enums = characteristics.filter(
     (characteristic) => characteristic.kind === "enum"
   );
+  const flagsList = characteristics.filter(
+    (characteristic) => characteristic.kind === "flags"
+  );
   const wireFormat = describeWireFormat(characteristics);
   return [
     `# ${toPascalCase(deviceName)} Bluetooth interface`,
@@ -149,6 +185,9 @@ export function generateMarkdownDocs(
     ),
     ...(structs.length > 0
       ? ["## Structs", "", ...structs.flatMap(describeStruct)]
+      : []),
+    ...(flagsList.length > 0
+      ? ["## Flags", "", ...flagsList.map(describeFlags), ""]
       : []),
     ...(enums.length > 0
       ? [

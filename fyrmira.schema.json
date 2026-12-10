@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Fyrmira device schema",
-  "description": "One line per Bluetooth characteristic; fyrmira-schema compiles it into a C header, a TypeScript client and docs",
+  "description": "One line per Bluetooth characteristic; fyrmira-schema compiles it into a C header, Zephyr and NimBLE GATT tables, a TypeScript client and docs",
   "type": "object",
   "propertyNames": {
     "type": "string",
@@ -18,6 +18,26 @@
           "description": "A 128-bit UUID the device already ships with, in quotes",
           "type": "string",
           "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      }
+    },
+    "services": {
+      "description": "Keeps the UUIDs your other services already ship with, by the name characteristics give in service:",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["uuid"],
+        "additionalProperties": false,
+        "properties": {
+          "uuid": {
+            "description": "A 128-bit UUID the device already ships with, in quotes",
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+          }
         }
       }
     },
@@ -51,6 +71,19 @@
             "temperature",
             "humidity",
             "pressure",
+            "dew_point",
+            "heat_index",
+            "wind_chill",
+            "uv_index",
+            "irradiance",
+            "rainfall",
+            "true_wind_speed",
+            "true_wind_direction",
+            "apparent_wind_speed",
+            "apparent_wind_direction",
+            "gust_factor",
+            "magnetic_declination",
+            "barometric_pressure_trend",
             "manufacturer_name",
             "model_number",
             "serial_number",
@@ -93,6 +126,12 @@
               "security": {
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               }
             }
           }
@@ -129,6 +168,12 @@
               "security": {
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               }
             }
           }
@@ -165,6 +210,12 @@
               "security": {
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               }
             }
           }
@@ -201,6 +252,558 @@
               "security": {
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "dew_point"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Dew Point",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "dew_point"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "heat_index"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Heat Index",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "heat_index"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "wind_chill"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Wind Chill",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "wind_chill"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "uv_index"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's UV Index",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "uv_index"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "irradiance"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Irradiance",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "irradiance"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "rainfall"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Rainfall",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "rainfall"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "true_wind_speed"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's True Wind Speed",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "true_wind_speed"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "true_wind_direction"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's True Wind Direction",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "true_wind_direction"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "apparent_wind_speed"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Apparent Wind Speed",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "apparent_wind_speed"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "apparent_wind_direction"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Apparent Wind Direction",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "apparent_wind_direction"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "gust_factor"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Gust Factor",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "gust_factor"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "magnetic_declination"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Magnetic Declination",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "magnetic_declination"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["standard"],
+            "properties": {
+              "standard": {
+                "const": "barometric_pressure_trend"
+              }
+            }
+          },
+          "then": {
+            "description": "The Bluetooth SIG's Barometric Pressure Trend",
+            "required": [],
+            "additionalProperties": false,
+            "properties": {
+              "standard": {
+                "const": "barometric_pressure_trend"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify"]
+                },
+                "contains": {
+                  "const": "read"
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               }
             }
           }
@@ -237,6 +840,12 @@
               "security": {
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "max": {
                 "description": "The longest length in bytes",
@@ -280,6 +889,12 @@
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
               },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "max": {
                 "description": "The longest length in bytes",
                 "type": "integer",
@@ -321,6 +936,12 @@
               "security": {
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "max": {
                 "description": "The longest length in bytes",
@@ -364,6 +985,12 @@
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
               },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "max": {
                 "description": "The longest length in bytes",
                 "type": "integer",
@@ -405,6 +1032,12 @@
               "security": {
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "max": {
                 "description": "The longest length in bytes",
@@ -448,6 +1081,12 @@
                 "description": "How the phone must pair before it can use the value",
                 "enum": ["none", "encrypted", "authenticated"]
               },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "max": {
                 "description": "The longest length in bytes",
                 "type": "integer",
@@ -477,7 +1116,10 @@
             "secret",
             "command",
             "enum",
-            "struct"
+            "struct",
+            "flags",
+            "array",
+            "series"
           ]
         }
       },
@@ -522,6 +1164,24 @@
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
               },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
                 "type": "string"
@@ -581,6 +1241,24 @@
                 "description": "A 128-bit UUID the device already ships with, in quotes",
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
@@ -642,6 +1320,24 @@
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
               },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
                 "type": "string"
@@ -701,6 +1397,24 @@
                 "description": "A 128-bit UUID the device already ships with, in quotes",
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
@@ -762,6 +1476,24 @@
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
               },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
                 "type": "string"
@@ -821,6 +1553,24 @@
                 "description": "A 128-bit UUID the device already ships with, in quotes",
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
@@ -882,6 +1632,24 @@
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
               },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
                 "type": "string"
@@ -941,6 +1709,24 @@
                 "description": "A 128-bit UUID the device already ships with, in quotes",
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               }
             }
           }
@@ -984,6 +1770,24 @@
                 "description": "A 128-bit UUID the device already ships with, in quotes",
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "max": {
                 "description": "The longest length in bytes",
@@ -1028,6 +1832,24 @@
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
               },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "max": {
                 "description": "The longest length in bytes",
                 "type": "integer",
@@ -1070,6 +1892,24 @@
                 "description": "A 128-bit UUID the device already ships with, in quotes",
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               }
             }
           }
@@ -1113,6 +1953,24 @@
                 "description": "A 128-bit UUID the device already ships with, in quotes",
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
               },
               "values": {
                 "description": "The names the enum's byte stands for, in order",
@@ -1168,6 +2026,24 @@
                 "type": "string",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
               },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
               "fields": {
                 "description": "The struct's members in order, such as { x: i16, y: i16 }",
                 "type": "object",
@@ -1217,6 +2093,14 @@
                         "unit": {
                           "description": "The unit after scaling, in quotes, such as \"°C\"",
                           "type": "string"
+                        },
+                        "min": {
+                          "description": "The lowest value the app may write, in the unit",
+                          "type": "number"
+                        },
+                        "max": {
+                          "description": "The highest value the app may write, in the unit",
+                          "type": "number"
                         }
                       }
                     }
@@ -1231,6 +2115,256 @@
               "unit": {
                 "description": "The unit after scaling, in quotes, such as \"°C\"",
                 "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "flags"
+              }
+            }
+          },
+          "then": {
+            "required": ["bits"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "flags"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "bits": {
+                "description": "The name of each bit, lowest first",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "array"
+              }
+            }
+          },
+          "then": {
+            "required": ["items"],
+            "oneOf": [
+              {
+                "required": ["length"]
+              },
+              {
+                "required": ["max_length"]
+              }
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "array"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "read",
+                    "write",
+                    "write_without_response",
+                    "notify",
+                    "indicate"
+                  ]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "min": {
+                "description": "The lowest value the app may write, in the unit",
+                "type": "number"
+              },
+              "max": {
+                "description": "The highest value the app may write, in the unit",
+                "type": "number"
+              },
+              "items": {
+                "description": "The type of each value",
+                "enum": ["u8", "u16", "u32", "i8", "i16", "i32", "f32"]
+              },
+              "length": {
+                "description": "Always this many values",
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_length": {
+                "description": "Up to this many values",
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "const": "series"
+              }
+            }
+          },
+          "then": {
+            "required": ["items", "max_length", "interval"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "series"
+              },
+              "access": {
+                "description": "What the phone and the device can do with the value",
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": ["read", "notify", "indicate"]
+                }
+              },
+              "security": {
+                "description": "How the phone must pair before it can use the value",
+                "enum": ["none", "encrypted", "authenticated"]
+              },
+              "uuid": {
+                "description": "A 128-bit UUID the device already ships with, in quotes",
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+              },
+              "service": {
+                "description": "Puts the value in another service of your own, named here; leave it out for the device's main service",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "enum": [
+                    "battery",
+                    "device_information",
+                    "environmental_sensing"
+                  ]
+                }
+              },
+              "description": {
+                "description": "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              "unit": {
+                "description": "The unit after scaling, in quotes, such as \"°C\"",
+                "type": "string"
+              },
+              "scale": {
+                "description": "What one raw step is worth in the unit, such as 0.01",
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "items": {
+                "description": "The type of each value",
+                "enum": ["u8", "u16", "u32", "i8", "i16", "i32", "f32"]
+              },
+              "max_length": {
+                "description": "Up to this many values",
+                "type": "integer",
+                "minimum": 1
+              },
+              "interval": {
+                "description": "The milliseconds between samples",
+                "type": "integer",
+                "minimum": 1
               }
             }
           }

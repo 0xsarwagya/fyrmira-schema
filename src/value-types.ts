@@ -93,6 +93,7 @@ export interface StandardDescription {
 
 interface BaseCharacteristic {
   access: Access[];
+  description?: string;
   key: string;
   line: number;
   security: Security;
@@ -107,13 +108,15 @@ export interface ScaledNumber {
   unit?: string;
 }
 
+// A number with the limits the app may write, in the unit
+export type LimitedNumber = ScaledNumber & {
+  maximum?: number;
+  minimum?: number;
+  unknownRawValue?: number;
+};
+
 export type NumberCharacteristic = BaseCharacteristic &
-  ScaledNumber & {
-    kind: "number";
-    minimum?: number;
-    maximum?: number;
-    unknownRawValue?: number;
-  };
+  LimitedNumber & { kind: "number" };
 
 export type BoolCharacteristic = BaseCharacteristic & { kind: "bool" };
 
@@ -131,7 +134,7 @@ export type EnumCharacteristic = BaseCharacteristic & {
 };
 
 export type StructField = { name: string } & (
-  | ({ kind: "number" } & ScaledNumber)
+  | ({ kind: "number" } & LimitedNumber)
   | { kind: "bool" }
 );
 
@@ -140,13 +143,31 @@ export type StructCharacteristic = BaseCharacteristic & {
   fields: StructField[];
 };
 
+export type FlagsCharacteristic = BaseCharacteristic & {
+  kind: "flags";
+  bits: string[];
+};
+
+// A fixed-length array has the same minimum and maximum length
+export type ArrayCharacteristic = BaseCharacteristic &
+  LimitedNumber & { kind: "array"; minLength: number; maxLength: number };
+
+// Samples taken every interval milliseconds, sent after the index of the first
+export type SeriesCharacteristic = BaseCharacteristic &
+  LimitedNumber & { kind: "series"; interval: number; maxLength: number };
+
 export type Characteristic =
   | NumberCharacteristic
   | BoolCharacteristic
   | TextCharacteristic
   | CommandCharacteristic
   | EnumCharacteristic
-  | StructCharacteristic;
+  | StructCharacteristic
+  | FlagsCharacteristic
+  | ArrayCharacteristic
+  | SeriesCharacteristic;
+
+export type ItemListCharacteristic = ArrayCharacteristic | SeriesCharacteristic;
 
 export interface Service {
   name: string;
@@ -178,6 +199,9 @@ export const DEFAULT_NOTIFICATION_LENGTH = 20;
 const BOOL_BYTE_LENGTH = 1;
 const ENUM_BYTE_LENGTH = 1;
 const BITS_PER_BYTE = 8;
+export const SERIES_SEQUENCE_TYPE: NumberTypeName = "u32";
+export const MAX_FLAGS = 32;
+const FLAGS_TYPES: NumberTypeName[] = ["u8", "u16", "u32"];
 
 export function isWritable(characteristic: Characteristic) {
   return (
@@ -220,11 +244,11 @@ export function findTypeRangeInUnit(value: ScaledNumber) {
   };
 }
 
-export function findRangeInUnit(characteristic: NumberCharacteristic) {
-  const typeRange = findTypeRangeInUnit(characteristic);
+export function findRangeInUnit(value: LimitedNumber) {
+  const typeRange = findTypeRangeInUnit(value);
   return {
-    minimum: characteristic.minimum ?? typeRange.minimum,
-    maximum: characteristic.maximum ?? typeRange.maximum,
+    minimum: value.minimum ?? typeRange.minimum,
+    maximum: value.maximum ?? typeRange.maximum,
   };
 }
 
@@ -238,26 +262,75 @@ export function findStructByteLength(fields: StructField[]) {
   return fields.reduce((total, field) => total + findFieldByteLength(field), 0);
 }
 
-export function findMaxByteLength(characteristic: Characteristic) {
-  if (characteristic.kind === "number") {
-    return NUMBER_TYPES[characteristic.type].byteLength;
+// The smallest whole-byte number that holds every flag
+export function findFlagsType(bitCount: number): NumberTypeName {
+  return (
+    FLAGS_TYPES.find(
+      (type) => NUMBER_TYPES[type].byteLength * BITS_PER_BYTE >= bitCount
+    ) ?? SERIES_SEQUENCE_TYPE
+  );
+}
+
+// The bytes before a series' samples: the index of its first sample
+export function findHeaderByteLength(characteristic: Characteristic) {
+  return characteristic.kind === "series"
+    ? NUMBER_TYPES[SERIES_SEQUENCE_TYPE].byteLength
+    : 0;
+}
+
+export function findItemByteLength(characteristic: ItemListCharacteristic) {
+  return NUMBER_TYPES[characteristic.type].byteLength;
+}
+
+export function findMaxByteLength(characteristic: Characteristic): number {
+  switch (characteristic.kind) {
+    case "number":
+      return NUMBER_TYPES[characteristic.type].byteLength;
+    case "text":
+      return characteristic.maxLength;
+    case "struct":
+      return findStructByteLength(characteristic.fields);
+    case "flags":
+      return NUMBER_TYPES[findFlagsType(characteristic.bits.length)].byteLength;
+    case "array":
+    case "series":
+      return findItemListByteLength(characteristic);
+    case "enum":
+      return ENUM_BYTE_LENGTH;
+    default:
+      return BOOL_BYTE_LENGTH;
   }
-  if (characteristic.kind === "text") {
-    return characteristic.maxLength;
+}
+
+function findItemListByteLength(characteristic: ItemListCharacteristic) {
+  return (
+    findHeaderByteLength(characteristic) +
+    characteristic.maxLength * findItemByteLength(characteristic)
+  );
+}
+
+// Text, variable-length arrays and series can be shorter than their maximum
+export function hasFixedByteLength(characteristic: Characteristic) {
+  if (characteristic.kind === "text" || characteristic.kind === "series") {
+    return false;
   }
-  if (characteristic.kind === "struct") {
-    return findStructByteLength(characteristic.fields);
-  }
-  if (characteristic.kind === "enum") {
-    return ENUM_BYTE_LENGTH;
-  }
-  return BOOL_BYTE_LENGTH;
+  return (
+    characteristic.kind !== "array" ||
+    characteristic.minLength === characteristic.maxLength
+  );
 }
 
 export function describeScaledNumber(value: ScaledNumber) {
   const scaledType =
     value.scale === 1 ? value.type : `${value.type} × ${value.scale}`;
   return [scaledType, value.unit].filter(Boolean).join(", ");
+}
+
+export function describeLength(characteristic: ItemListCharacteristic) {
+  return characteristic.kind === "array" &&
+    characteristic.minLength === characteristic.maxLength
+    ? `${characteristic.maxLength}`
+    : `up to ${characteristic.maxLength}`;
 }
 
 export function describeType(characteristic: Characteristic) {
@@ -272,6 +345,15 @@ export function describeType(characteristic: Characteristic) {
   }
   if (characteristic.kind === "enum") {
     return `enum: ${characteristic.values.join(", ")}`;
+  }
+  if (characteristic.kind === "flags") {
+    return `flags: ${characteristic.bits.join(", ")}`;
+  }
+  if (characteristic.kind === "array") {
+    return `array of ${describeLength(characteristic)} ${describeScaledNumber(characteristic)}`;
+  }
+  if (characteristic.kind === "series") {
+    return `series of ${describeLength(characteristic)} ${describeScaledNumber(characteristic)}, every ${characteristic.interval} ms`;
   }
   return characteristic.kind;
 }

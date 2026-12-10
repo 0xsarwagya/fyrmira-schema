@@ -1,37 +1,50 @@
-import { nameRawValue, nameStructMember } from "./names.ts";
+import {
+  declareByteHelpers,
+  declareCodecs,
+  listCodedNumberTypes,
+  usesText,
+} from "./c-codecs.ts";
+import {
+  describeCValue,
+  formatCNumber,
+  formatMacroPrefix,
+  formatTypeName,
+} from "./c-values.ts";
+import { nameStructMember } from "./names.ts";
 import type {
   Access,
   Characteristic,
   DeviceSchema,
-  NumberCharacteristic,
+  LimitedNumber,
   Security,
   Service,
   StructField,
 } from "./value-types.ts";
 import {
-  convertToRaw,
   describeType,
-  findStructByteLength,
+  findFlagsType,
+  findMaxByteLength,
   formatShortUuid,
+  hasFixedByteLength,
   isPushed,
   isWritable,
   NUMBER_TYPES,
 } from "./value-types.ts";
 
-type ValueCharacteristic = Exclude<Characteristic, { kind: "command" }>;
-
-const FRACTION_OR_EXPONENT_PATTERN = /[.e]/u;
-const STRUCT_LAYOUT_CHECKS = [
-  "/* Structs go on the wire as their bytes in memory: packed and little-endian, as on nRF52 and ESP32 */",
-  "#if !defined(__GNUC__) || __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__",
-  '#error "The structs in this header need GCC or Clang on a little-endian target"',
-  "#endif",
-  "",
-];
 const FLOAT_LAYOUT_CHECK =
-  '_Static_assert(sizeof(float) == 4 && FLT_MANT_DIG == 24, "f32 fields need IEEE 754 single-precision floats");';
+  '_Static_assert(sizeof(float) == 4 && FLT_MANT_DIG == 24, "f32 values need IEEE 754 single-precision floats");';
 const GATT_FLAGS_NOTE =
   "/* Each characteristic's GATT flags: ZEPHYR_* for Zephyr's GATT table, NIMBLE_FLAGS for NimBLE on ESP-IDF */";
+const CODEC_NOTE =
+  "/* _encode returns the byte length and _decode 0; both return -EMSGSIZE for a wrong length and -EINVAL for a value outside its limits */";
+const SERIES_NOTE =
+  "/* A series' sequence is how many samples the device sent before this notification's first one, so the app can place samples in time and spot lost ones */";
+const GLUE_NOTE = [
+  "/* The generated _zephyr.c or _nimble.c implements _set, _notify and _indicate, which return 0 or a negative errno;",
+  " * your firmware implements each _on_ callback. Zephyr's _notify and _indicate return -ENOTCONN when no app is subscribed. */",
+];
+const BITS_PER_HEX_DIGIT = 4;
+const BITS_PER_BYTE = 8;
 
 const ZEPHYR_PROPERTIES: Record<Access, string> = {
   read: "BT_GATT_CHRC_READ",
@@ -63,44 +76,6 @@ const NIMBLE_SECURITY_SUFFIXES: Record<Security, string | undefined> = {
   authenticated: "AUTHEN",
 };
 
-function formatTypeName(characteristic: Characteristic, deviceName: string) {
-  return `${deviceName}_${characteristic.key}`;
-}
-
-function formatCParameter(
-  characteristic: ValueCharacteristic,
-  deviceName: string
-) {
-  const parameterName = nameRawValue(characteristic);
-  if (characteristic.kind === "text") {
-    return `const char *${parameterName}`;
-  }
-  if (characteristic.kind === "bool") {
-    return `bool ${parameterName}`;
-  }
-  if (characteristic.kind === "enum") {
-    return `enum ${formatTypeName(characteristic, deviceName)} ${parameterName}`;
-  }
-  if (characteristic.kind === "struct") {
-    return `const struct ${formatTypeName(characteristic, deviceName)} *${parameterName}`;
-  }
-  return `${NUMBER_TYPES[characteristic.type].cType} ${parameterName}`;
-}
-
-function formatCNumber(
-  characteristic: NumberCharacteristic,
-  valueInUnit: number
-) {
-  const rawValue = convertToRaw(valueInUnit, characteristic);
-  if (NUMBER_TYPES[characteristic.type].isInteger) {
-    return String(rawValue);
-  }
-  const literal = String(rawValue);
-  return FRACTION_OR_EXPONENT_PATTERN.test(literal)
-    ? `${literal}f`
-    : `${literal}.0f`;
-}
-
 function declareStructMember(field: StructField) {
   const memberName = nameStructMember(field.name);
   if (field.kind === "bool") {
@@ -112,45 +87,101 @@ function declareStructMember(field: StructField) {
   return `\t${NUMBER_TYPES[field.type].cType} ${memberName};${unitNote ? ` /* ${unitNote} */` : ""}`;
 }
 
+function formatFlagBit(bitIndex: number, byteLength: number) {
+  const hexDigits = (byteLength * BITS_PER_BYTE) / BITS_PER_HEX_DIGIT;
+  return `0x${(2 ** bitIndex).toString(16).toUpperCase().padStart(hexDigits, "0")}U`;
+}
+
 function declareType(characteristic: Characteristic, deviceName: string) {
-  const typeName = formatTypeName(characteristic, deviceName);
+  const typeName = formatTypeName(characteristic.key, deviceName);
   if (characteristic.kind === "enum") {
     return [
       `enum ${typeName} {`,
       ...characteristic.values.map(
         (value, index) =>
-          `\t${`${typeName}_${value}`.toUpperCase()} = ${index},`
+          `\t${formatMacroPrefix(`${characteristic.key}_${value}`, deviceName)} = ${index},`
       ),
       "};",
+    ];
+  }
+  if (characteristic.kind === "flags") {
+    const { byteLength } =
+      NUMBER_TYPES[findFlagsType(characteristic.bits.length)];
+    const allBits = 2 ** characteristic.bits.length - 1;
+    const hexDigits = (byteLength * BITS_PER_BYTE) / BITS_PER_HEX_DIGIT;
+    return [
+      ...characteristic.bits.map(
+        (bit, index) =>
+          `#define ${formatMacroPrefix(`${characteristic.key}_${bit}`, deviceName)} ${formatFlagBit(index, byteLength)}`
+      ),
+      `#define ${formatMacroPrefix(characteristic.key, deviceName)}_ALL 0x${allBits.toString(16).toUpperCase().padStart(hexDigits, "0")}U`,
     ];
   }
   if (characteristic.kind !== "struct") {
     return [];
   }
-  const byteLength = findStructByteLength(characteristic.fields);
   return [
     `struct ${typeName} {`,
     ...characteristic.fields.map(declareStructMember),
-    "} __attribute__((packed));",
-    `_Static_assert(sizeof(struct ${typeName}) == ${byteLength}, "struct ${typeName} must match its ${byteLength} bytes on the wire");`,
+    "};",
+  ];
+}
+
+function declareRange(value: LimitedNumber, macroPrefix: string) {
+  return [
+    value.minimum !== undefined &&
+      `#define ${macroPrefix}_MIN ${formatCNumber(value, value.minimum)}`,
+    value.maximum !== undefined &&
+      `#define ${macroPrefix}_MAX ${formatCNumber(value, value.maximum)}`,
+    value.unknownRawValue !== undefined &&
+      `#define ${macroPrefix}_UNKNOWN ${value.unknownRawValue}`,
+  ].filter((line) => typeof line === "string");
+}
+
+function declareLengths(characteristic: Characteristic, macroPrefix: string) {
+  if (characteristic.kind === "text" || characteristic.kind === "series") {
+    return [`#define ${macroPrefix}_MAX_LENGTH ${characteristic.maxLength}`];
+  }
+  if (characteristic.kind !== "array") {
+    return [];
+  }
+  if (hasFixedByteLength(characteristic)) {
+    return [`#define ${macroPrefix}_LENGTH ${characteristic.maxLength}`];
+  }
+  return [
+    ...(characteristic.minLength > 0
+      ? [`#define ${macroPrefix}_MIN_LENGTH ${characteristic.minLength}`]
+      : []),
+    `#define ${macroPrefix}_MAX_LENGTH ${characteristic.maxLength}`,
   ];
 }
 
 function declareLimits(characteristic: Characteristic, macroPrefix: string) {
-  if (characteristic.kind === "text") {
-    return [`#define ${macroPrefix}_MAX_LENGTH ${characteristic.maxLength}`];
+  const lengths = [
+    ...declareLengths(characteristic, macroPrefix),
+    ...(characteristic.kind === "command"
+      ? []
+      : [
+          `#define ${macroPrefix}_MAX_BYTES ${findMaxByteLength(characteristic)}`,
+        ]),
+    ...(characteristic.kind === "series"
+      ? [`#define ${macroPrefix}_INTERVAL_MS ${characteristic.interval}`]
+      : []),
+  ];
+  if (characteristic.kind === "number" || characteristic.kind === "array") {
+    return [...declareRange(characteristic, macroPrefix), ...lengths];
   }
-  if (characteristic.kind !== "number") {
-    return [];
+  if (characteristic.kind !== "struct") {
+    return lengths;
   }
   return [
-    characteristic.minimum !== undefined &&
-      `#define ${macroPrefix}_MIN ${formatCNumber(characteristic, characteristic.minimum)}`,
-    characteristic.maximum !== undefined &&
-      `#define ${macroPrefix}_MAX ${formatCNumber(characteristic, characteristic.maximum)}`,
-    characteristic.unknownRawValue !== undefined &&
-      `#define ${macroPrefix}_UNKNOWN ${characteristic.unknownRawValue}`,
-  ].filter((line) => typeof line === "string");
+    ...characteristic.fields.flatMap((field) =>
+      field.kind === "number"
+        ? declareRange(field, `${macroPrefix}_${field.name.toUpperCase()}`)
+        : []
+    ),
+    ...lengths,
+  ];
 }
 
 function declareUuid(characteristic: Characteristic, macroPrefix: string) {
@@ -224,24 +255,27 @@ function declareFunctions(characteristic: Characteristic, deviceName: string) {
   if (characteristic.kind === "command") {
     return [`void ${deviceName}_on_${key}(void);`];
   }
-  const parameter = formatCParameter(characteristic, deviceName);
+  const parameters = describeCValue(characteristic, deviceName).parameters.join(
+    ", "
+  );
   return [
     access.includes("notify") &&
-      `int ${deviceName}_${key}_notify(${parameter});`,
+      `int ${deviceName}_${key}_notify(${parameters});`,
     access.includes("indicate") &&
-      `int ${deviceName}_${key}_indicate(${parameter});`,
+      `int ${deviceName}_${key}_indicate(${parameters});`,
     access.includes("read") &&
       !isPushed(characteristic) &&
-      `void ${deviceName}_${key}_set(${parameter});`,
+      `int ${deviceName}_${key}_set(${parameters});`,
     isWritable(characteristic) &&
-      `void ${deviceName}_on_${key}_write(${parameter});`,
+      `void ${deviceName}_on_${key}_write(${parameters});`,
   ].filter((line) => typeof line === "string");
 }
 
 function describeCharacteristic(characteristic: Characteristic) {
-  const { key, standard, access, security } = characteristic;
+  const { key, standard, access, security, description } = characteristic;
   return [
     key,
+    description && formatCommentText(description),
     standard && `${standard.title} (${formatShortUuid(standard.shortUuid)})`,
     describeType(characteristic),
     access.join(", "),
@@ -255,13 +289,14 @@ function declareCharacteristic(
   characteristic: Characteristic,
   deviceName: string
 ) {
-  const macroPrefix = `${deviceName}_${characteristic.key}`.toUpperCase();
+  const macroPrefix = formatMacroPrefix(characteristic.key, deviceName);
   return [
     `/* ${describeCharacteristic(characteristic)} */`,
     ...declareUuid(characteristic, macroPrefix),
     ...declareGattFlags(characteristic, macroPrefix),
     ...declareLimits(characteristic, macroPrefix),
     ...declareType(characteristic, deviceName),
+    ...declareCodecs(characteristic, deviceName),
     ...declareFunctions(characteristic, deviceName),
     "",
   ];
@@ -282,17 +317,19 @@ function declareService(service: Service, deviceName: string) {
   ];
 }
 
+// A description in a comment never ends the comment early
+function formatCommentText(text: string) {
+  return text.replaceAll("*/", "* /");
+}
+
+function usesFloat(characteristics: Characteristic[]) {
+  return listCodedNumberTypes(characteristics).has("f32");
+}
+
 export function generateCHeader(schema: DeviceSchema, schemaFileName: string) {
   const { deviceName, services, characteristics, firmwareUpdate } = schema;
   const guard = `${deviceName.toUpperCase()}_H`;
-  const structs = characteristics.filter(
-    (characteristic) => characteristic.kind === "struct"
-  );
-  const hasFloatField = structs.some((characteristic) =>
-    characteristic.fields.some(
-      (field) => field.kind === "number" && field.type === "f32"
-    )
-  );
+  const hasFloat = usesFloat(characteristics);
   const firmwareUpdateLines = firmwareUpdate
     ? [
         "/* Firmware updates: mcumgr SMP over Bluetooth, MCUboot bootloader */",
@@ -306,19 +343,30 @@ export function generateCHeader(schema: DeviceSchema, schemaFileName: string) {
     `#ifndef ${guard}`,
     `#define ${guard}`,
     "",
-    ...(hasFloatField ? ["#include <float.h>"] : []),
+    "#include <errno.h>",
+    ...(hasFloat ? ["#include <float.h>"] : []),
     "#include <stdbool.h>",
+    "#include <stddef.h>",
     "#include <stdint.h>",
+    ...(hasFloat || usesText(characteristics) ? ["#include <string.h>"] : []),
     "",
     ...services.flatMap((service) => declareService(service, deviceName)),
     "",
-    ...(structs.length > 0 ? STRUCT_LAYOUT_CHECKS : []),
-    ...(hasFloatField ? [FLOAT_LAYOUT_CHECK, ""] : []),
+    ...(hasFloat ? [FLOAT_LAYOUT_CHECK, ""] : []),
+    ...declareByteHelpers(listCodedNumberTypes(characteristics), deviceName),
     GATT_FLAGS_NOTE,
+    CODEC_NOTE,
+    ...(characteristics.some(({ kind }) => kind === "series")
+      ? [SERIES_NOTE]
+      : []),
+    ...GLUE_NOTE,
     "",
     ...characteristics.flatMap((characteristic) =>
       declareCharacteristic(characteristic, deviceName)
     ),
+    "/* NimBLE on ESP-IDF: call after nimble_port_init() and before the host starts */",
+    `int ${deviceName}_nimble_register(void);`,
+    "",
     ...firmwareUpdateLines,
     "#endif",
     "",

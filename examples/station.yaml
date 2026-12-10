@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=../fyrmira.schema.json
+battery: { standard: battery_level, access: [read, notify] }
+temperature: { standard: temperature, access: [read, notify] }
+humidity: { standard: humidity, access: [read, notify] }
+wind_speed: { standard: true_wind_speed, access: [read, notify] }
+pressure_trend: { standard: barometric_pressure_trend, access: [read] }
+firmware_revision: { standard: firmware_revision, max: 16, access: [read] }
+status: { type: flags, bits: [charging, low_battery, sensor_fault], access: [read, notify], description: "Station status" }
+samples: { type: series, items: i16, max_length: 8, interval: 100, scale: 0.01, unit: "°C", access: [notify], description: "Temperature samples" }
+tilt: { type: struct, fields: { x: i16, y: i16, z: i16, moving: bool }, scale: 0.001, unit: "g", access: [notify] }
+mode: { type: enum, values: [off, eco, boost], access: [read, write], description: "Power mode" }
+alarm: { type: bool, access: [read, indicate], security: authenticated }
+led: { type: bool, access: [write_without_response] }
+factory_reset: { type: command, access: [write], security: encrypted }
+interval: { type: u16, unit: "ms", min: 100, max: 60000, access: [read, write], service: settings, description: "Sampling interval" }
+thresholds: { type: array, items: i16, length: 2, scale: 0.01, unit: "°C", min: -40, max: 85, access: [read, write], service: settings, description: "Alarm thresholds, low then high" }
+schedule: { type: array, items: u8, max_length: 24, min: 0, max: 100, unit: "%", access: [write], service: settings, description: "Fan duty for each hour" }
+calibration: { type: struct, fields: { offset: { type: i16, scale: 0.01, unit: "°C", min: -5, max: 5 }, gain: { type: f32, min: 0.5, max: 2 } }, access: [read, write], service: settings }
+wifi_ssid: { type: string, max: 32, access: [read, write], service: settings }
+wifi_key: { type: secret, max: 64, access: [write], service: settings }
+dfu: { transport: mcumgr, bootloader: mcuboot }

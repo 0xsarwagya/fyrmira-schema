@@ -23,7 +23,55 @@ jobs:
       - run: npm test
       - name: Generated files compile
         run: |
-          node dist/cli.js examples/thermo.yaml --out gen
-          printf '#include "thermo.h"\n' > gen/header_check.c
-          cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only gen/header_check.c
-          npx tsc --ignoreConfig --strict --noEmit --target es2022 --lib es2022,dom gen/thermo.ts
+          for schema in thermo station; do
+            node dist/cli.js "examples/$schema.yaml" --out gen
+            printf '#include "%s.h"\n' "$schema" > "gen/${schema}_check.c"
+            cc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only "gen/${schema}_check.c"
+            npx tsc --ignoreConfig --strict --noEmit --target es2022 --lib es2022,dom "gen/$schema.ts"
+          done
+
+  zephyr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: fyrmira-schema
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: fyrmira-schema/package-lock.json
+      - run: npm ci
+        working-directory: fyrmira-schema
+      - run: node dist/cli.js examples/station.yaml --out examples/generated
+        working-directory: fyrmira-schema
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: zephyrproject-rtos/action-zephyr-setup@v1
+        with:
+          app-path: fyrmira-schema
+          manifest-file-name: examples/zephyr/west.yml
+          toolchains: arm-zephyr-eabi
+      - name: The generated GATT tables build on Zephyr
+        run: west build -b nrf52840dk/nrf52840 -d build fyrmira-schema/examples/zephyr
+
+  esp-idf:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        esp-idf: [v5.5.6, v6.1.1]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node dist/cli.js examples/station.yaml --out examples/generated
+      - name: The generated GATT tables build with NimBLE on ESP-IDF
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: ${{ matrix.esp-idf }}
+          target: esp32
+          path: examples/esp-idf

@@ -3,6 +3,7 @@ import {
   ACCESS_VALUES,
   CUSTOM_TYPES,
   FIELDS_BY_KIND,
+  MAX_DESCRIPTION_LENGTH,
   MAX_ENUM_VALUES,
   NAME_PATTERN,
   SECURITY_VALUES,
@@ -11,12 +12,20 @@ import {
 import {
   FIRMWARE_UPDATE_KEY,
   SERVICE_KEY,
+  SERVICES_KEY,
   SUPPORTED_FIRMWARE_UPDATE,
 } from "./schema.ts";
 import type { StandardCharacteristic } from "./standard-characteristics.ts";
-import { STANDARD_CHARACTERISTICS } from "./standard-characteristics.ts";
+import {
+  STANDARD_CHARACTERISTICS,
+  STANDARD_SERVICES,
+} from "./standard-characteristics.ts";
 import type { Access, Characteristic, Security } from "./value-types.ts";
-import { MAX_ATTRIBUTE_LENGTH, NUMBER_TYPES } from "./value-types.ts";
+import {
+  MAX_ATTRIBUTE_LENGTH,
+  MAX_FLAGS,
+  NUMBER_TYPES,
+} from "./value-types.ts";
 
 type JsonSchema = Record<string, unknown>;
 
@@ -42,6 +51,22 @@ const TEXT_MAX = {
   minimum: 1,
   maximum: MAX_ATTRIBUTE_LENGTH,
 };
+const MIN = {
+  description: "The lowest value the app may write, in the unit",
+  type: "number",
+};
+const MAX = {
+  description: "The highest value the app may write, in the unit",
+  type: "number",
+};
+const ITEM_COUNT = { type: "integer", minimum: 1 };
+const DESCRIPTION = {
+  description:
+    "One line that names the value in generic Bluetooth apps (the 0x2901 descriptor) and in the docs",
+  type: "string",
+  minLength: 1,
+  maxLength: MAX_DESCRIPTION_LENGTH,
+};
 
 const STRUCT_FIELD = {
   oneOf: [
@@ -58,6 +83,8 @@ const STRUCT_FIELD = {
         type: { enum: STRUCT_FIELD_TYPES },
         scale: SCALE,
         unit: UNIT,
+        min: MIN,
+        max: MAX,
       },
     },
   ],
@@ -67,13 +94,32 @@ const FIELD_SCHEMAS: Record<string, JsonSchema> = {
   uuid: UUID,
   unit: UNIT,
   scale: SCALE,
-  min: {
-    description: "The lowest value the app may write, in the unit",
-    type: "number",
+  min: MIN,
+  max: MAX,
+  description: DESCRIPTION,
+  service: {
+    description:
+      "Puts the value in another service of your own, named here; leave it out for the device's main service",
+    ...NAME,
+    not: { enum: [...STANDARD_SERVICES.keys()] },
   },
-  max: {
-    description: "The highest value the app may write, in the unit",
-    type: "number",
+  bits: {
+    description: "The name of each bit, lowest first",
+    type: "array",
+    minItems: 1,
+    maxItems: MAX_FLAGS,
+    uniqueItems: true,
+    items: NAME,
+  },
+  items: {
+    description: "The type of each value",
+    enum: Object.keys(NUMBER_TYPES),
+  },
+  length: { description: "Always this many values", ...ITEM_COUNT },
+  max_length: { description: "Up to this many values", ...ITEM_COUNT },
+  interval: {
+    description: "The milliseconds between samples",
+    ...ITEM_COUNT,
   },
   values: {
     description: "The names the enum's byte stands for, in order",
@@ -98,7 +144,17 @@ const TEXT_FIELD_SCHEMAS: Record<string, JsonSchema> = {
 
 const REQUIRED_FIELDS_BY_KIND: Partial<
   Record<Characteristic["kind"], string[]>
-> = { text: ["max"], enum: ["values"], struct: ["fields"] };
+> = {
+  text: ["max"],
+  enum: ["values"],
+  struct: ["fields"],
+  flags: ["bits"],
+  array: ["items"],
+  series: ["items", "max_length", "interval"],
+};
+const ARRAY_LENGTH_CHOICE = {
+  oneOf: [{ required: ["length"] }, { required: ["max_length"] }],
+};
 
 function describeAccess(allowedAccess: readonly Access[]): JsonSchema {
   return {
@@ -128,6 +184,7 @@ function describeCustomType([typeName, customType]: [
     if: { required: ["type"], properties: { type: { const: typeName } } },
     then: {
       required: REQUIRED_FIELDS_BY_KIND[customType.kind] ?? [],
+      ...(customType.kind === "array" && ARRAY_LENGTH_CHOICE),
       additionalProperties: false,
       properties: {
         ...Object.fromEntries(
@@ -166,6 +223,7 @@ function describeStandardCharacteristic([standardName, definition]: [
           contains: { const: "read" },
         },
         security: describeSecurity(SECURITY_VALUES),
+        description: DESCRIPTION,
         ...(isText && { max: TEXT_MAX }),
       },
     },
@@ -202,7 +260,7 @@ export function createJsonSchema(): JsonSchema {
     $schema: "http://json-schema.org/draft-07/schema#",
     title: "Fyrmira device schema",
     description:
-      "One line per Bluetooth characteristic; fyrmira-schema compiles it into a C header, a TypeScript client and docs",
+      "One line per Bluetooth characteristic; fyrmira-schema compiles it into a C header, Zephyr and NimBLE GATT tables, a TypeScript client and docs",
     type: "object",
     propertyNames: NAME,
     properties: {
@@ -212,6 +270,18 @@ export function createJsonSchema(): JsonSchema {
         required: ["uuid"],
         additionalProperties: false,
         properties: { uuid: UUID },
+      },
+      [SERVICES_KEY]: {
+        description:
+          "Keeps the UUIDs your other services already ship with, by the name characteristics give in service:",
+        type: "object",
+        propertyNames: NAME,
+        additionalProperties: {
+          type: "object",
+          required: ["uuid"],
+          additionalProperties: false,
+          properties: { uuid: UUID },
+        },
       },
       [FIRMWARE_UPDATE_KEY]: {
         description: "Adds firmware updates over Bluetooth",

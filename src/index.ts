@@ -1,6 +1,8 @@
 import { generateCHeader } from "./c-header.ts";
 import type { SchemaChange } from "./compatibility.ts";
 import { compareSchemas } from "./compatibility.ts";
+import { generateNimbleGatt } from "./gatt-nimble.ts";
+import { generateZephyrGatt } from "./gatt-zephyr.ts";
 import { generateMarkdownDocs } from "./markdown-docs.ts";
 import { findFileName, formatDeviceName } from "./names.ts";
 import type { SchemaProblem } from "./schema.ts";
@@ -48,6 +50,16 @@ export function compileSchema(
         path: `${deviceName}.h`,
         language: "c",
         contents: generateCHeader(schema, schemaFileName),
+      },
+      {
+        path: `${deviceName}_zephyr.c`,
+        language: "c",
+        contents: generateZephyrGatt(schema, schemaFileName),
+      },
+      {
+        path: `${deviceName}_nimble.c`,
+        language: "c",
+        contents: generateNimbleGatt(schema, schemaFileName),
       },
       {
         path: `${deviceName}.ts`,

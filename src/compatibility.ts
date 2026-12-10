@@ -1,10 +1,22 @@
-import type { Characteristic, DeviceSchema, Security } from "./value-types.ts";
+import type {
+  Characteristic,
+  DeviceSchema,
+  LimitedNumber,
+  Security,
+} from "./value-types.ts";
 import {
   describeScaledNumber,
   describeType,
+  findFlagsType,
   findRangeInUnit,
+  isPushed,
   isWritable,
 } from "./value-types.ts";
+
+interface Lengths {
+  maxLength: number;
+  minLength: number;
+}
 
 export interface SchemaChange {
   isBreaking: boolean;
@@ -28,8 +40,15 @@ function createCompatibleChange(key: string, message: string): SchemaChange {
 
 // Two characteristics with the same layout read the same bytes the same way
 function describeLayout(characteristic: Characteristic) {
-  if (characteristic.kind === "number") {
+  if (
+    characteristic.kind === "number" ||
+    characteristic.kind === "array" ||
+    characteristic.kind === "series"
+  ) {
     return describeScaledNumber(characteristic);
+  }
+  if (characteristic.kind === "flags") {
+    return findFlagsType(characteristic.bits.length);
   }
   if (characteristic.kind === "text") {
     return characteristic.isSecret ? "secret" : "string";
@@ -45,31 +64,56 @@ function describeLayout(characteristic: Characteristic) {
   return characteristic.kind;
 }
 
-function compareEnumValues(
-  previousValues: string[],
-  currentValues: string[],
-  key: string
+// The app decodes what the device reads out or pushes, and refuses what doesn't fit
+function isDecodedByApps(characteristic: Characteristic) {
+  return characteristic.access.includes("read") || isPushed(characteristic);
+}
+
+function compareNames(
+  previousNames: string[],
+  currentNames: string[],
+  key: string,
+  meaning: { unit: string; olderApps: string }
 ): SchemaChange[] {
-  const isExtended = previousValues.every(
-    (value, index) => currentValues[index] === value
+  const isExtended = previousNames.every(
+    (name, index) => currentNames[index] === name
   );
   if (!isExtended) {
     return [
       createBreakingChange(
         key,
-        `${key}'s values were removed or reordered, so a byte means a different value on each side`
+        `${key}'s ${meaning.unit}s were removed or reordered, so a ${meaning.unit} means something different on each side`
       ),
     ];
   }
-  const addedValues = currentValues.slice(previousValues.length);
-  return addedValues.length > 0
+  const addedNames = currentNames.slice(previousNames.length);
+  return addedNames.length > 0
     ? [
         createCompatibleChange(
           key,
-          `${key} has new values (${addedValues.join(", ")}); older apps read them as undefined`
+          `${key} has new ${meaning.unit}s (${addedNames.join(", ")}); ${meaning.olderApps}`
         ),
       ]
     : [];
+}
+
+function compareNamedValues(
+  previous: Characteristic,
+  current: Characteristic
+): SchemaChange[] {
+  if (previous.kind === "enum" && current.kind === "enum") {
+    return compareNames(previous.values, current.values, current.key, {
+      unit: "value",
+      olderApps: "older apps read them as undefined",
+    });
+  }
+  if (previous.kind === "flags" && current.kind === "flags") {
+    return compareNames(previous.bits, current.bits, current.key, {
+      unit: "bit",
+      olderApps: "older apps ignore them",
+    });
+  }
+  return [];
 }
 
 function compareAccess(
@@ -128,50 +172,152 @@ function compareSecurity(
   return [];
 }
 
-function compareLimits(
+function compareRange(
+  name: string,
+  previous: LimitedNumber,
+  current: LimitedNumber,
+  isWritten: boolean
+): SchemaChange[] {
+  const previousRange = findRangeInUnit(previous);
+  const currentRange = findRangeInUnit(current);
+  if (
+    currentRange.minimum === previousRange.minimum &&
+    currentRange.maximum === previousRange.maximum
+  ) {
+    return [];
+  }
+  const isNarrowed =
+    currentRange.minimum > previousRange.minimum ||
+    currentRange.maximum < previousRange.maximum;
+  const description = `${name} now allows ${currentRange.minimum} to ${currentRange.maximum} instead of ${previousRange.minimum} to ${previousRange.maximum}`;
+  return [
+    isNarrowed && isWritten
+      ? createBreakingChange(
+          name,
+          `${description}, so older apps can write values this firmware refuses`
+        )
+      : createCompatibleChange(name, description),
+  ];
+}
+
+function compareRanges(
   previous: Characteristic,
   current: Characteristic
 ): SchemaChange[] {
-  const { key } = current;
-  if (previous.kind === "number" && current.kind === "number") {
-    const previousRange = findRangeInUnit(previous);
-    const currentRange = findRangeInUnit(current);
-    const isNarrowed =
-      currentRange.minimum > previousRange.minimum ||
-      currentRange.maximum < previousRange.maximum;
-    const description = `${key} now allows ${currentRange.minimum} to ${currentRange.maximum} instead of ${previousRange.minimum} to ${previousRange.maximum}`;
-    if (isNarrowed && isWritable(current)) {
-      return [
-        createBreakingChange(
-          key,
-          `${description}, so older apps can write values this firmware refuses`
-        ),
-      ];
-    }
-    if (
-      currentRange.minimum !== previousRange.minimum ||
-      currentRange.maximum !== previousRange.maximum
-    ) {
-      return [createCompatibleChange(key, description)];
-    }
-  }
+  const isWritten = isWritable(current);
   if (
-    previous.kind === "text" &&
-    current.kind === "text" &&
-    previous.maxLength !== current.maxLength
+    (previous.kind === "number" && current.kind === "number") ||
+    (previous.kind === "array" && current.kind === "array")
   ) {
-    const description = `${key} now takes up to ${current.maxLength} bytes instead of ${previous.maxLength}`;
-    const isShortened = current.maxLength < previous.maxLength;
+    return compareRange(current.key, previous, current, isWritten);
+  }
+  if (previous.kind !== "struct" || current.kind !== "struct") {
+    return [];
+  }
+  return current.fields.flatMap((field, index) => {
+    const previousField = previous.fields[index];
+    return field.kind === "number" && previousField.kind === "number"
+      ? compareRange(
+          `${current.key}.${field.name}`,
+          previousField,
+          field,
+          isWritten
+        )
+      : [];
+  });
+}
+
+function findLengths(characteristic: Characteristic): Lengths | undefined {
+  switch (characteristic.kind) {
+    case "text":
+    case "series":
+      return { minLength: 0, maxLength: characteristic.maxLength };
+    case "array":
+      return characteristic;
+    default:
+      return undefined;
+  }
+}
+
+function describeLengths(characteristic: Characteristic, lengths: Lengths) {
+  const unit = characteristic.kind === "text" ? "bytes" : "values";
+  return lengths.minLength === 0
+    ? `up to ${lengths.maxLength} ${unit}`
+    : `${lengths.minLength} to ${lengths.maxLength} ${unit}`;
+}
+
+// Older apps refuse anything longer or shorter than they were built for, and send only what fitted then
+function compareLengths(
+  previous: Characteristic,
+  current: Characteristic
+): SchemaChange[] {
+  const previousLengths = findLengths(previous);
+  const currentLengths = findLengths(current);
+  if (
+    !(previousLengths && currentLengths) ||
+    (previousLengths.minLength === currentLengths.minLength &&
+      previousLengths.maxLength === currentLengths.maxLength)
+  ) {
+    return [];
+  }
+  const { key } = current;
+  const description = `${key} now takes ${describeLengths(current, currentLengths)} instead of ${describeLengths(previous, previousLengths)}`;
+  const isWidened =
+    currentLengths.maxLength > previousLengths.maxLength ||
+    currentLengths.minLength < previousLengths.minLength;
+  const isNarrowed =
+    currentLengths.maxLength < previousLengths.maxLength ||
+    currentLengths.minLength > previousLengths.minLength;
+  if (isWidened && isDecodedByApps(current)) {
     return [
-      isShortened && isWritable(current)
-        ? createBreakingChange(
-            key,
-            `${description}, so older apps can send text this firmware refuses`
-          )
-        : createCompatibleChange(key, description),
+      createBreakingChange(
+        key,
+        `${description}, so older apps refuse what this firmware can send`
+      ),
     ];
   }
-  return [];
+  if (isNarrowed && isWritable(current)) {
+    return [
+      createBreakingChange(
+        key,
+        `${description}, so older apps can send what this firmware refuses`
+      ),
+    ];
+  }
+  return [createCompatibleChange(key, description)];
+}
+
+function compareIntervals(
+  previous: Characteristic,
+  current: Characteristic
+): SchemaChange[] {
+  if (
+    previous.kind !== "series" ||
+    current.kind !== "series" ||
+    previous.interval === current.interval
+  ) {
+    return [];
+  }
+  return [
+    createBreakingChange(
+      current.key,
+      `${current.key} now samples every ${current.interval} ms instead of ${previous.interval} ms, so older apps place its samples at the wrong times`
+    ),
+  ];
+}
+
+function compareServiceNames(
+  previous: Characteristic,
+  current: Characteristic
+): SchemaChange[] {
+  return previous.serviceName === current.serviceName
+    ? []
+    : [
+        createBreakingChange(
+          current.key,
+          `${current.key} moved from the ${previous.serviceName} service to ${current.serviceName}, so older apps look for it in the wrong place`
+        ),
+      ];
 }
 
 function compareCharacteristic(
@@ -203,12 +349,13 @@ function compareCharacteristic(
     ];
   }
   return [
-    ...(previous.kind === "enum" && current.kind === "enum"
-      ? compareEnumValues(previous.values, current.values, key)
-      : []),
+    ...compareServiceNames(previous, current),
+    ...compareNamedValues(previous, current),
     ...compareAccess(previous, current),
     ...compareSecurity(previous, current),
-    ...compareLimits(previous, current),
+    ...compareRanges(previous, current),
+    ...compareLengths(previous, current),
+    ...compareIntervals(previous, current),
   ];
 }
 
@@ -216,24 +363,20 @@ function compareServices(
   previous: DeviceSchema,
   current: DeviceSchema
 ): SchemaChange[] {
-  const previousService = previous.services.find(
-    (service) => service.name === previous.deviceName
+  const previousUuids = new Map(
+    previous.services.map((service) => [service.name, service.uuid])
   );
-  const currentService = current.services.find(
-    (service) => service.name === current.deviceName
-  );
-  if (
-    !(previousService && currentService) ||
-    previousService.uuid === currentService.uuid
-  ) {
-    return [];
-  }
-  return [
-    createBreakingChange(
-      "service",
-      `The ${currentService.title} service's UUID changed, so apps built for one firmware can't find the other`
-    ),
-  ];
+  return current.services
+    .filter((service) => {
+      const previousUuid = previousUuids.get(service.name);
+      return previousUuid !== undefined && previousUuid !== service.uuid;
+    })
+    .map((service) =>
+      createBreakingChange(
+        "service",
+        `The ${service.title} service's UUID changed, so apps built for one firmware can't find the other`
+      )
+    );
 }
 
 function compareFirmwareUpdates(
