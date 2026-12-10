@@ -218,4 +218,4 @@ idf.py -C examples/esp-idf build                     # with ESP-IDF's environmen
 
 The compiler is MIT licensed. The files it generates are yours, to use under any licence, without attribution.
 
-The compiler is free on its own. [Fyrmira](https://www.fyrmira.dev/) is the paid starter kit built around it: an Expo companion app with pairing, bonding and reconnects, reference firmware for nRF52 and ESP32 with Wi-Fi provisioning and MCUboot updates, a fleet dashboard and a factory script, all wired to this schema.
+The compiler is free on its own. [Fyrmira](https://www.fyrmira.dev/) is the paid starter kit built around it: an Expo companion app with pairing, bonding and reconnects, reference firmware for Nordic's nRF52, nRF53 and nRF54L and for the ESP32 ([every chip](https://docs.fyrmira.dev/hardware)) with Wi-Fi provisioning and MCUboot updates, a fleet dashboard and a factory script, all wired to this schema.
