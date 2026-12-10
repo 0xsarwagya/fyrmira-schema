@@ -138,6 +138,11 @@ const STRUCT_FIELD = {
 };
 
 const FIELD_SCHEMAS: Record<string, JsonSchema> = {
+  confirm: {
+    description:
+      "For a command that can't be undone, such as a factory reset: the phone reads a fresh challenge and writes it back to run it",
+    type: "boolean",
+  },
   uuid: UUID,
   unit: UNIT,
   scale: SCALE,

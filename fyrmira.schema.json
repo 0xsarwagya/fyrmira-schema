@@ -3702,6 +3702,10 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 100
+              },
+              "confirm": {
+                "description": "For a command that can't be undone, such as a factory reset: the phone reads a fresh challenge and writes it back to run it",
+                "type": "boolean"
               }
             }
           }

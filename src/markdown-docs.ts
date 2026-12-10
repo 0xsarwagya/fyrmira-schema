@@ -10,6 +10,7 @@ import type {
   StructCharacteristic,
 } from "./value-types.ts";
 import {
+  CHALLENGE_BYTE_LENGTH,
   convertToUnit,
   describeScaledNumber,
   describeType,
@@ -18,6 +19,8 @@ import {
   findStructByteLength,
   formatRawHex,
   formatShortUuid,
+  isConfirmedCommand,
+  isPlainCommand,
   NUMBER_TYPES,
   SERIES_SEQUENCE_TYPE,
   SMP_CHARACTERISTIC_UUID,
@@ -163,8 +166,10 @@ function describeWireFormat(characteristics: Characteristic[]) {
       "- An array’s values follow each other with no count in front; the length of the write or read says how many there are.",
     hasKind("series") &&
       `- A series notification starts with a ${SERIES_SEQUENCE_TYPE} sequence, the number of samples the device sent before this notification’s first one, then the samples in order, one interval apart.`,
-    hasKind("command") &&
+    characteristics.some(isPlainCommand) &&
       "- A command is a write of one byte, 0x01; the device refuses any other write.",
+    characteristics.some(isConfirmedCommand) &&
+      `- A confirmed command takes two steps: read it for a fresh random challenge of ${CHALLENGE_BYTE_LENGTH} bytes, then write those bytes back. Each read gives a new challenge and each write uses it up, so ask the user before the read.`,
     ...characteristics.flatMap((characteristic) =>
       characteristic.kind === "number" &&
       characteristic.wideFormatFlag !== undefined

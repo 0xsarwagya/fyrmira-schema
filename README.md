@@ -30,7 +30,7 @@ tilt: { type: struct, fields: { x: i16, y: i16, z: i16, moving: bool }, scale: 0
 mode: { type: enum, values: [off, eco, boost], access: [read, write], description: "Power mode" }
 alarm: { type: bool, access: [read, indicate], security: authenticated }
 led: { type: bool, access: [write_without_response] }
-factory_reset: { type: command, access: [write], security: encrypted }
+factory_reset: { type: command, access: [write], security: encrypted, confirm: true }
 interval: { type: u16, unit: "ms", min: 100, max: 60000, access: [read, write], service: settings, description: "Sampling interval" }
 thresholds: { type: array, items: i16, length: 2, scale: 0.01, unit: "°C", min: -40, max: 85, access: [read, write], service: settings, description: "Alarm thresholds, low then high" }
 schedule: { type: array, items: u8, max_length: 24, min: 0, max: 100, unit: "%", access: [write], service: settings, description: "Fan duty for each hour" }
@@ -56,6 +56,7 @@ The device takes its name from the file: `station.yaml` generates `station.h`, `
 | `items`                | For `array` and `series`: the number type of each value.                                                                                                                                                                                                                                                     |
 | `length`, `max_length` | For `array`: exactly one of them, for always that many values or up to that many. For `series`: `max_length`, the most samples in one notification.                                                                                                                                                          |
 | `interval`             | For `series`: the milliseconds between samples. Each notification starts with a `u32` sequence, the number of samples sent before its first one, so the app can place samples in time and notice a lost notification.                                                                                        |
+| `confirm`              | For a `command` that can't be undone, such as a factory reset: `true` makes the phone read a fresh 8-byte challenge and write it back to run it, so a stray or replayed write can't. The client does both steps; ask the user before you call it.                                                            |
 | `description`          | One line, up to 100 characters, that names the value in generic Bluetooth apps, as its User Description descriptor (0x2901), and in the docs.                                                                                                                                                                |
 | `service`              | The name of another service of your own to put the value in, such as `service: settings`. Leave it out for the device's main service.                                                                                                                                                                        |
 | `uuid`                 | A 128-bit UUID of your own, in quotes, for a characteristic that must keep an existing one.                                                                                                                                                                                                                  |
@@ -103,7 +104,7 @@ Your firmware implements each `_on_` callback; the generated `_zephyr.c` or `_ni
 
 - Each value gets `_encode`, which checks the limits, returns `-EINVAL` for a value outside them, and otherwise writes its wire bytes and returns their length, and, when the app writes it, `_decode`, which checks the length and the limits and returns `-EMSGSIZE` or `-EINVAL` for a value the firmware must refuse. The limits are the schema's: a struct field's range, an enum's last value, the named bits of flags, each item of an array or series. A SIG value's `_UNKNOWN` always passes. They are plain C11 with no packed structs, so they give the same bytes on any compiler and either byte order.
 - A struct becomes a C struct, an enum a C enum, flags a set of bit macros such as `STATION_STATUS_LOW_BATTERY` with `_ALL`, an array a C array with `_LENGTH` or `_MAX_LENGTH`, and a series a sequence, a pointer and a count, with `_INTERVAL_MS`.
-- Limits become macros, such as `STATION_INTERVAL_MIN` and `STATION_CALIBRATION_GAIN_MAX`, and a SIG value that can say "not known" gets `_UNKNOWN`, such as `STATION_TEMPERATURE_UNKNOWN` (0x8000). A command gets `STATION_RUN_COMMAND`, the one byte that runs it.
+- Limits become macros, such as `STATION_INTERVAL_MIN` and `STATION_CALIBRATION_GAIN_MAX`, and a SIG value that can say "not known" gets `_UNKNOWN`, such as `STATION_TEMPERATURE_UNKNOWN` (0x8000). A command gets `STATION_RUN_COMMAND`, the one byte that runs it, and a confirmed command `STATION_CHALLENGE_BYTES`, the length of its challenge.
 - Each characteristic gets its GATT flags for the Bluetooth host, so its security is enforced by the stack and not only declared: `_ZEPHYR_PROPERTIES`, `_ZEPHYR_PERMISSIONS` and `_ZEPHYR_CCC_PERMISSIONS` for Zephyr, and `_NIMBLE_FLAGS` for NimBLE. A secured value that is notified or indicated also secures its subscription.
 
 ### The GATT tables
@@ -114,6 +115,7 @@ Both tables:
 
 - keep the last value of each readable characteristic and serve reads from it, and answer a read with Unlikely Error until the firmware sets a value, so a phone never reads a zero as a measurement; a SIG value with a not-known value, such as Temperature, starts at it instead;
 - run a command only on a write of exactly `_RUN_COMMAND` (0x01), and refuse any other byte with Value Not Allowed and any other length with Invalid Attribute Value Length;
+- give a confirmed command a fresh challenge from `bt_rand()` or `esp_fill_random()` on each read, run it only on a write of that challenge, and use the challenge up on every write;
 - clear a secret's buffers once its `_on_` callback returns, so copy the text out, not the pointer;
 - decode each write, refuse a wrong length with Invalid Attribute Value Length and a value outside its limits with Value Not Allowed, and only then call your `_on_` callback;
 - notify or indicate each subscribed phone; on Zephyr, each phone gets its own indication, and `_indicate` returns `-EBUSY` while the last one waits for its confirmation;
@@ -201,7 +203,7 @@ Linting and formatting are [Ultracite](https://www.ultracite.ai/) on Biome; `npm
 
 The tests compile a C program against a generated header with `-Wall -Wextra -Werror -pedantic` and check that the C codecs and the TypeScript client agree byte for byte, both ways, for every kind of value. CI also compiles the headers and clients generated from both examples, and builds `examples/station.yaml` into a real app on Zephyr v4.5.0 for the nRF52840 DK and on ESP-IDF v5.5.6 and v6.1.1 for the ESP32.
 
-CI then runs the Zephyr tables. It builds the station for BabbleSim's simulated nRF52, with Zephyr's own Bluetooth stack, and a second simulated device, [`test/bsim`](test/bsim/src/main.c), that connects over the simulated radio and uses the tables as a phone would: it reads SIG and custom values, tells the two temperatures apart by their ES Measurement, writes and reads back, has bad writes refused with the right ATT error, including a command write of the wrong byte or length, subscribes and receives a notification, and pairs to unlock an encrypted command, while an authenticated subscription stays refused over Just Works. The NimBLE tables are built, not run.
+CI then runs the Zephyr tables. It builds the station for BabbleSim's simulated nRF52, with Zephyr's own Bluetooth stack, and a second simulated device, [`test/bsim`](test/bsim/src/main.c), that connects over the simulated radio and uses the tables as a phone would: it reads SIG and custom values, tells the two temperatures apart by their ES Measurement, writes and reads back, has bad writes refused with the right ATT error, including a confirmed factory reset written before any challenge, with a wrong or used challenge, or with the wrong length, subscribes and receives a notification, and pairs to unlock an encrypted command, while an authenticated subscription stays refused over Just Works. The NimBLE tables are built, not run.
 
 To build an example yourself, generate its files first:
 

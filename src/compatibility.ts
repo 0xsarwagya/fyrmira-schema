@@ -63,7 +63,9 @@ function describeLayout(characteristic: Characteristic) {
       )
       .join("; ");
   }
-  return characteristic.kind;
+  return characteristic.kind === "command"
+    ? describeType(characteristic)
+    : characteristic.kind;
 }
 
 // The app decodes what the device reads out or pushes, and refuses what doesn't fit

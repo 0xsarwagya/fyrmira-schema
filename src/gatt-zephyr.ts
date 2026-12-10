@@ -1,6 +1,7 @@
 import { isDecoded } from "./c-codecs.ts";
 import type { ValueCharacteristic } from "./c-values.ts";
 import {
+  formatChallengeMacro,
   formatCommandMacro,
   formatHexByte,
   formatMacroPrefix,
@@ -11,6 +12,7 @@ import {
   listEnvironmentalDescriptors,
 } from "./descriptors.ts";
 import {
+  declareChallenge,
   declareDescriptorStruct,
   declareFixedDescriptor,
   declareSecretClearing,
@@ -27,11 +29,17 @@ import {
   listEncodeInto,
   listServiceCharacteristics,
   listStoreChangedValue,
+  listUseChallenge,
   listValueCharacteristics,
   splitUuid,
 } from "./gatt-shared.ts";
 import type { Characteristic, DeviceSchema, Service } from "./value-types.ts";
-import { formatShortUuid, isPushed, isWritable } from "./value-types.ts";
+import {
+  formatShortUuid,
+  isConfirmedCommand,
+  isPushed,
+  isWritable,
+} from "./value-types.ts";
 
 const UNUSED_WRITE_PARAMETERS = ["conn", "attr", "flags"];
 
@@ -82,12 +90,29 @@ function formatWriteHandlerName(
   return `${deviceName}_write_${characteristic.key}`;
 }
 
+function formatChallengeReaderName(
+  characteristic: Characteristic,
+  deviceName: string
+) {
+  return `${deviceName}_read_${characteristic.key}_challenge`;
+}
+
+function formatReadHandlerName(
+  characteristic: Characteristic,
+  deviceName: string
+) {
+  if (isConfirmedCommand(characteristic)) {
+    return formatChallengeReaderName(characteristic, deviceName);
+  }
+  return isStoredForReads(characteristic) ? `${deviceName}_read_value` : "NULL";
+}
+
 function listAttributes(characteristic: Characteristic, deviceName: string) {
   const macroPrefix = formatMacroPrefix(characteristic.key, deviceName);
   const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
   const isStored = isStoredForReads(characteristic);
   return [
-    `BT_GATT_CHARACTERISTIC(${declareCharacteristicUuid(characteristic, deviceName)}, ${macroPrefix}_ZEPHYR_PROPERTIES, ${macroPrefix}_ZEPHYR_PERMISSIONS, ${isStored ? `${deviceName}_read_value` : "NULL"}, ${isWritable(characteristic) ? formatWriteHandlerName(characteristic, deviceName) : "NULL"}, ${isStored ? `&${functionPrefix}_value` : "NULL"})`,
+    `BT_GATT_CHARACTERISTIC(${declareCharacteristicUuid(characteristic, deviceName)}, ${macroPrefix}_ZEPHYR_PROPERTIES, ${macroPrefix}_ZEPHYR_PERMISSIONS, ${formatReadHandlerName(characteristic, deviceName)}, ${isWritable(characteristic) ? formatWriteHandlerName(characteristic, deviceName) : "NULL"}, ${isStored ? `&${functionPrefix}_value` : "NULL"})`,
     ...(isPushed(characteristic)
       ? [`BT_GATT_CCC(NULL, ${macroPrefix}_ZEPHYR_CCC_PERMISSIONS)`]
       : []),
@@ -230,6 +255,45 @@ function declareSharedFunctions(
   ];
 }
 
+function declareConfirmedCommand(
+  characteristic: Characteristic,
+  deviceName: string,
+  writeOpening: string[]
+) {
+  const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
+  const challenge = `${functionPrefix}_challenge`;
+  return [
+    ...declareChallenge(characteristic, deviceName),
+    `static ssize_t ${formatChallengeReaderName(characteristic, deviceName)}(struct bt_conn *conn, const struct bt_gatt_attr *attr, void *buf, uint16_t len, uint16_t offset)`,
+    "{",
+    `\tif (bt_rand(${challenge}, sizeof ${challenge}) != 0) {`,
+    `\t\t${functionPrefix}_is_challenge_issued = false;`,
+    "\t\treturn BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);",
+    "\t}",
+    `\t${functionPrefix}_is_challenge_issued = true;`,
+    `\treturn bt_gatt_attr_read(conn, attr, buf, len, offset, ${challenge}, sizeof ${challenge});`,
+    "}",
+    "",
+    ...writeOpening,
+    ...listUseChallenge(
+      characteristic,
+      deviceName,
+      "buf",
+      `len == ${formatChallengeMacro(deviceName)}`
+    ),
+    "\tif (!is_length_right) {",
+    "\t\treturn BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);",
+    "\t}",
+    "\tif (!is_confirmed) {",
+    "\t\treturn BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);",
+    "\t}",
+    `\t${deviceName}_on_${characteristic.key}();`,
+    "\treturn len;",
+    "}",
+    "",
+  ];
+}
+
 function declareWriteHandler(
   characteristic: Characteristic,
   deviceName: string
@@ -248,6 +312,9 @@ function declareWriteHandler(
     "\t\treturn BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);",
     "\t}",
   ];
+  if (isConfirmedCommand(characteristic)) {
+    return declareConfirmedCommand(characteristic, deviceName, opening);
+  }
   if (characteristic.kind === "command") {
     return [
       ...opening,
@@ -472,6 +539,9 @@ export function generateZephyrGatt(
     "#include <string.h>",
     "",
     "#include <zephyr/bluetooth/conn.h>",
+    ...(characteristics.some(isConfirmedCommand)
+      ? ["#include <zephyr/bluetooth/crypto.h>"]
+      : []),
     "#include <zephyr/bluetooth/gatt.h>",
     "#include <zephyr/bluetooth/uuid.h>",
     "#include <zephyr/kernel.h>",

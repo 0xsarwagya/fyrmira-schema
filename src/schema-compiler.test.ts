@@ -1340,3 +1340,99 @@ test("Alert Level in two services is not a repeat", () => {
     2
   );
 });
+
+const VAULT_SCHEMA = `wipe: { type: command, access: [write], security: encrypted, confirm: true }
+`;
+
+function compileVault(source = VAULT_SCHEMA) {
+  return compileSchema(source, "schema/vault.yaml");
+}
+
+function readVaultFileEndingWith(suffix: string) {
+  return (
+    compileVault().files.find((file) => file.path.endsWith(suffix))?.contents ??
+    ""
+  );
+}
+
+test("a confirmed command compiles without problems", () => {
+  assert.deepEqual(compileVault().problems, []);
+});
+
+test("confirm takes only true or false", () => {
+  assert.match(
+    compileVault(VAULT_SCHEMA.replace("confirm: true", "confirm: yes"))
+      .problems[0]?.message ?? "",
+    /wipe needs confirm: true or confirm: false/u
+  );
+});
+
+test("confirming a shipped command is a breaking change", () => {
+  const shipped = "wipe: { type: command, access: [write] }";
+  const confirmed = shipped.replace("[write]", "[write], confirm: true");
+  assert.equal(
+    findSchemaChanges(shipped, confirmed, "schema/vault.yaml").changes[0]
+      .isBreaking,
+    true
+  );
+});
+
+test("the header gives the challenge length", () => {
+  assert.match(
+    readVaultFileEndingWith(".h"),
+    /#define VAULT_CHALLENGE_BYTES 8\n/u
+  );
+});
+
+test("Zephyr lets a confirmed command be read for its challenge", () => {
+  assert.match(
+    readVaultFileEndingWith(".h"),
+    /#define VAULT_WIPE_ZEPHYR_PROPERTIES \(BT_GATT_CHRC_READ \| BT_GATT_CHRC_WRITE\)/u
+  );
+});
+
+test("NimBLE lets a confirmed command be read over an encrypted link", () => {
+  assert.match(
+    readVaultFileEndingWith(".h"),
+    /VAULT_WIPE_NIMBLE_FLAGS \(BLE_GATT_CHR_F_READ \| BLE_GATT_CHR_F_WRITE \| BLE_GATT_CHR_F_READ_ENC/u
+  );
+});
+
+test("Zephyr draws each challenge from the Bluetooth random source", () => {
+  assert.match(
+    readVaultFileEndingWith("_zephyr.c"),
+    /if \(bt_rand\(vault_wipe_challenge, sizeof vault_wipe_challenge\) != 0\)/u
+  );
+});
+
+test("Zephyr uses up the challenge on every write", () => {
+  assert.match(
+    readVaultFileEndingWith("_zephyr.c"),
+    /const bool is_confirmed = vault_wipe_is_challenge_issued && is_length_right && memcmp\(buf, vault_wipe_challenge, VAULT_CHALLENGE_BYTES\) == 0;\n\tvault_wipe_is_challenge_issued = false;/u
+  );
+});
+
+test("NimBLE draws each challenge from the ESP32's random source", () => {
+  assert.match(
+    readVaultFileEndingWith("_nimble.c"),
+    /esp_fill_random\(vault_wipe_challenge, sizeof vault_wipe_challenge\);/u
+  );
+});
+
+test("NimBLE refuses a confirmed command without its challenge", () => {
+  assert.match(
+    readVaultFileEndingWith("_nimble.c"),
+    /if \(!is_confirmed\) \{\n\t\treturn BLE_ATT_ERR_VALUE_NOT_ALLOWED;\n\t\}\n\tvault_on_wipe\(\);/u
+  );
+});
+
+test("the client writes back the challenge it reads for a confirmed command", async () => {
+  const { createVault } = await importClient(
+    readVaultFileEndingWith(".ts"),
+    "vault"
+  );
+  const writes: RecordedWrite[] = [];
+  const challenge = [1, 2, 3, 4, 5, 6, 7, 8];
+  await createVault(createRecordingTransport(challenge, writes)).wipe();
+  assert.deepEqual(writes[0].value, challenge);
+});

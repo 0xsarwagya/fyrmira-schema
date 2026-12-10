@@ -48,6 +48,10 @@ export function formatCommandMacro(deviceName: string) {
   return `${deviceName.toUpperCase()}_RUN_COMMAND`;
 }
 
+export function formatChallengeMacro(deviceName: string) {
+  return `${deviceName.toUpperCase()}_CHALLENGE_BYTES`;
+}
+
 export function formatTypeName(key: string, deviceName: string) {
   return `${deviceName}_${key}`;
 }

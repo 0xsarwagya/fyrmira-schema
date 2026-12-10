@@ -84,7 +84,7 @@ export const FIELDS_BY_KIND: Record<Kind, string[]> = {
   number: [...SHARED_FIELDS, ...NUMBER_FIELDS],
   bool: SHARED_FIELDS,
   text: [...SHARED_FIELDS, "max"],
-  command: SHARED_FIELDS,
+  command: [...SHARED_FIELDS, "confirm"],
   enum: [...SHARED_FIELDS, "values"],
   struct: [...SHARED_FIELDS, "fields", "scale", "unit"],
   flags: [...SHARED_FIELDS, "bits"],
@@ -475,6 +475,15 @@ function readDescription({ key, fields, report }: ReaderContext) {
   );
 }
 
+function readConfirm({ key, fields, report }: ReaderContext) {
+  const { confirm = false } = fields;
+  if (typeof confirm === "boolean") {
+    return confirm;
+  }
+  report(`${key} needs confirm: true or confirm: false`);
+  return false;
+}
+
 function readServiceName(
   { key, fields, report }: ReaderContext,
   deviceName: string
@@ -593,7 +602,11 @@ export const CUSTOM_TYPES = new Map<string, CustomType>([
         values: ["write", "write_without_response"],
         reason: "is a command",
       },
-      read: (_context, base) => ({ kind: "command", ...base }),
+      read: (context, base) => ({
+        kind: "command",
+        ...base,
+        isConfirmed: readConfirm(context),
+      }),
     },
   ],
   ["enum", { kind: "enum", defaultSecurity: "none", read: readEnum }],

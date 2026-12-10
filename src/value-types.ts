@@ -145,7 +145,20 @@ export type TextCharacteristic = BaseCharacteristic & {
   maxLength: number;
 };
 
-export type CommandCharacteristic = BaseCharacteristic & { kind: "command" };
+export type CommandCharacteristic = BaseCharacteristic & {
+  kind: "command";
+  isConfirmed: boolean;
+};
+
+export const CHALLENGE_BYTE_LENGTH = 8;
+
+export function isConfirmedCommand(characteristic: Characteristic) {
+  return characteristic.kind === "command" && characteristic.isConfirmed;
+}
+
+export function isPlainCommand(characteristic: Characteristic) {
+  return characteristic.kind === "command" && !characteristic.isConfirmed;
+}
 
 // A SIG enum can start at a code above 0
 export type EnumCharacteristic = BaseCharacteristic & {
@@ -388,6 +401,9 @@ export function describeType(characteristic: Characteristic) {
   }
   if (characteristic.kind === "series") {
     return `series of ${describeLength(characteristic)} ${describeScaledNumber(characteristic)}, every ${characteristic.interval} ms`;
+  }
+  if (characteristic.kind === "command") {
+    return characteristic.isConfirmed ? "confirmed command" : "command";
   }
   return characteristic.kind;
 }

@@ -1,6 +1,10 @@
 import { isDecoded } from "./c-codecs.ts";
 import type { ValueCharacteristic } from "./c-values.ts";
-import { formatCommandMacro, formatMacroPrefix } from "./c-values.ts";
+import {
+  formatChallengeMacro,
+  formatCommandMacro,
+  formatMacroPrefix,
+} from "./c-values.ts";
 import type { FixedDescriptor } from "./descriptors.ts";
 import {
   encodePresentationFormat,
@@ -11,6 +15,7 @@ import {
   USER_DESCRIPTION_UUID,
 } from "./descriptors.ts";
 import {
+  declareChallenge,
   declareDescriptorStruct,
   declareFixedDescriptor,
   declareSecretClearing,
@@ -28,11 +33,17 @@ import {
   listEncodeInto,
   listServiceCharacteristics,
   listStoreChangedValue,
+  listUseChallenge,
   listUuidBytesLittleEndian,
   listValueCharacteristics,
 } from "./gatt-shared.ts";
 import type { Characteristic, DeviceSchema, Service } from "./value-types.ts";
-import { formatShortUuid, isPushed, isWritable } from "./value-types.ts";
+import {
+  formatShortUuid,
+  isConfirmedCommand,
+  isPushed,
+  isWritable,
+} from "./value-types.ts";
 
 const ACCESS_PARAMETERS =
   "uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg";
@@ -262,6 +273,52 @@ function declareCharacteristicState(
     ...listFixedDescriptors(characteristic).flatMap((descriptor) =>
       declareFixedDescriptor(characteristic, descriptor, deviceName)
     ),
+    ...(isConfirmedCommand(characteristic)
+      ? declareChallenge(characteristic, deviceName)
+      : []),
+  ];
+}
+
+function listConfirmedCommandAccess(
+  characteristic: Characteristic,
+  deviceName: string
+) {
+  const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
+  const challenge = `${functionPrefix}_challenge`;
+  return [
+    "\tif (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {",
+    `\t\tesp_fill_random(${challenge}, sizeof ${challenge});`,
+    `\t\t${functionPrefix}_is_challenge_issued = true;`,
+    `\t\treturn os_mbuf_append(ctxt->om, ${challenge}, sizeof ${challenge}) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;`,
+    "\t}",
+    `\tuint8_t bytes[${formatChallengeMacro(deviceName)}];`,
+    "\tuint16_t length;",
+    "\tconst bool is_copied = ble_hs_mbuf_to_flat(ctxt->om, bytes, sizeof bytes, &length) == 0;",
+    ...listUseChallenge(
+      characteristic,
+      deviceName,
+      "bytes",
+      "is_copied && length == sizeof bytes"
+    ),
+    "\tif (!is_length_right) {",
+    "\t\treturn BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;",
+    "\t}",
+    "\tif (!is_confirmed) {",
+    "\t\treturn BLE_ATT_ERR_VALUE_NOT_ALLOWED;",
+    "\t}",
+  ];
+}
+
+function listPlainCommandAccess(deviceName: string) {
+  return [
+    "\tuint8_t command;",
+    "\tuint16_t length;",
+    "\tif (ble_hs_mbuf_to_flat(ctxt->om, &command, sizeof command, &length) != 0 || length != sizeof command) {",
+    "\t\treturn BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;",
+    "\t}",
+    `\tif (command != ${formatCommandMacro(deviceName)}) {`,
+    "\t\treturn BLE_ATT_ERR_VALUE_NOT_ALLOWED;",
+    "\t}",
   ];
 }
 
@@ -279,14 +336,9 @@ function declareAccess(characteristic: Characteristic, deviceName: string) {
   if (characteristic.kind === "command") {
     return [
       ...opening,
-      "\tuint8_t command;",
-      "\tuint16_t length;",
-      "\tif (ble_hs_mbuf_to_flat(ctxt->om, &command, sizeof command, &length) != 0 || length != sizeof command) {",
-      "\t\treturn BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;",
-      "\t}",
-      `\tif (command != ${formatCommandMacro(deviceName)}) {`,
-      "\t\treturn BLE_ATT_ERR_VALUE_NOT_ALLOWED;",
-      "\t}",
+      ...(characteristic.isConfirmed
+        ? listConfirmedCommandAccess(characteristic, deviceName)
+        : listPlainCommandAccess(deviceName)),
       `\t${deviceName}_on_${characteristic.key}();`,
       "\treturn 0;",
       "}",
@@ -423,6 +475,9 @@ export function generateNimbleGatt(
     "#include <errno.h>",
     "#include <string.h>",
     "",
+    ...(characteristics.some(isConfirmedCommand)
+      ? ['#include "esp_random.h"']
+      : []),
     '#include "host/ble_hs.h"',
     '#include "nimble/nimble_npl.h"',
     "",

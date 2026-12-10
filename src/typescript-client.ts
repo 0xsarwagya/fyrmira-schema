@@ -525,9 +525,13 @@ function formatMember(characteristic: Characteristic, deviceName: string) {
   const clientName = toCamelCase(characteristic.key);
   if (characteristic.kind === "command") {
     const [method] = listWriteMethods(characteristic);
+    const address = `characteristics.${clientName}`;
+    const command = characteristic.isConfirmed
+      ? `transport.read(${address}).then((challenge) => transport.${method.methodName}(${address}, new Uint8Array(challenge.buffer, challenge.byteOffset, challenge.byteLength)))`
+      : `transport.${method.methodName}(${address}, Uint8Array.of(1))`;
     return [
       ...formatDocComment(characteristic),
-      `    ${clientName}: () => transport.${method.methodName}(characteristics.${clientName}, Uint8Array.of(1)),`,
+      `    ${clientName}: () => ${command},`,
     ];
   }
   const parameterName = nameParameter(characteristic);

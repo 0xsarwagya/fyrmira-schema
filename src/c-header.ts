@@ -6,6 +6,7 @@ import {
 } from "./c-codecs.ts";
 import {
   describeCValue,
+  formatChallengeMacro,
   formatCNumber,
   formatCommandMacro,
   formatMacroPrefix,
@@ -23,11 +24,14 @@ import type {
   StructField,
 } from "./value-types.ts";
 import {
+  CHALLENGE_BYTE_LENGTH,
   describeType,
   findFlagsType,
   findMaxByteLength,
   formatShortUuid,
   hasFixedByteLength,
+  isConfirmedCommand,
+  isPlainCommand,
   isPushed,
   isWritable,
   NUMBER_TYPES,
@@ -51,6 +55,8 @@ const GLUE_NOTE = [
 const RUN_COMMAND_NOTE =
   "/* A command runs on a write of exactly this byte; any other write is refused */";
 const RUN_COMMAND_BYTE = "0x01";
+const CHALLENGE_NOTE =
+  "/* A confirmed command hands out a fresh random challenge of this many bytes on each read, and runs on a write of it; each write uses it up */";
 const BITS_PER_HEX_DIGIT = 4;
 const BITS_PER_BYTE = 8;
 
@@ -218,12 +224,20 @@ function joinFlags(flags: (string | false)[], noFlags: string) {
     : `(${presentFlags.join(" | ")})`;
 }
 
+// A confirmed command hands out its challenge on a read
+function listGattAccess(characteristic: Characteristic): Access[] {
+  return isConfirmedCommand(characteristic)
+    ? ["read", ...characteristic.access]
+    : characteristic.access;
+}
+
 function listNimbleFlags(characteristic: Characteristic) {
   const suffix = NIMBLE_SECURITY_SUFFIXES[characteristic.security];
+  const access = listGattAccess(characteristic);
   return [
-    ...characteristic.access.map((access) => NIMBLE_ACCESS_FLAGS[access]),
+    ...access.map((item) => NIMBLE_ACCESS_FLAGS[item]),
     suffix !== undefined &&
-      characteristic.access.includes("read") &&
+      access.includes("read") &&
       `BLE_GATT_CHR_F_READ_${suffix}`,
     suffix !== undefined &&
       isWritable(characteristic) &&
@@ -235,7 +249,8 @@ function listNimbleFlags(characteristic: Characteristic) {
 }
 
 function declareGattFlags(characteristic: Characteristic, macroPrefix: string) {
-  const { access, security } = characteristic;
+  const { security } = characteristic;
+  const access = listGattAccess(characteristic);
   const zephyrPermissions = joinFlags(
     [
       access.includes("read") && ZEPHYR_READ_PERMISSIONS[security],
@@ -362,10 +377,17 @@ export function generateCHeader(schema: DeviceSchema, schemaFileName: string) {
     "",
     ...services.flatMap((service) => declareService(service, deviceName)),
     "",
-    ...(characteristics.some(({ kind }) => kind === "command")
+    ...(characteristics.some(isPlainCommand)
       ? [
           RUN_COMMAND_NOTE,
           `#define ${formatCommandMacro(deviceName)} ${RUN_COMMAND_BYTE}`,
+          "",
+        ]
+      : []),
+    ...(characteristics.some(isConfirmedCommand)
+      ? [
+          CHALLENGE_NOTE,
+          `#define ${formatChallengeMacro(deviceName)} ${CHALLENGE_BYTE_LENGTH}`,
           "",
         ]
       : []),

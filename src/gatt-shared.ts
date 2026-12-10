@@ -2,6 +2,7 @@ import type { ValueCharacteristic } from "./c-values.ts";
 import {
   describeCValue,
   encodeRawBytes,
+  formatChallengeMacro,
   formatHexByte,
   formatMacroPrefix,
   formatTypeName,
@@ -181,6 +182,34 @@ export function formatSignature(
   const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
   const { parameters } = describeCValue(characteristic, deviceName);
   return `int ${functionPrefix}_${action}(${parameters.join(", ")})`;
+}
+
+// Both stacks run every read and write handler on one ATT context, so the challenge needs no lock
+export function declareChallenge(
+  characteristic: Characteristic,
+  deviceName: string
+) {
+  const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
+  return [
+    `static uint8_t ${functionPrefix}_challenge[${formatChallengeMacro(deviceName)}];`,
+    `static bool ${functionPrefix}_is_challenge_issued;`,
+    "",
+  ];
+}
+
+// Every write uses the challenge up, so each guess costs the phone a fresh read
+export function listUseChallenge(
+  characteristic: Characteristic,
+  deviceName: string,
+  bytesName: string,
+  lengthCheck: string
+) {
+  const functionPrefix = formatFunctionPrefix(characteristic, deviceName);
+  return [
+    `\tconst bool is_length_right = ${lengthCheck};`,
+    `\tconst bool is_confirmed = ${functionPrefix}_is_challenge_issued && is_length_right && memcmp(${bytesName}, ${functionPrefix}_challenge, ${formatChallengeMacro(deviceName)}) == 0;`,
+    `\t${functionPrefix}_is_challenge_issued = false;`,
+  ];
 }
 
 export function isWrittenSecret(characteristic: Characteristic) {

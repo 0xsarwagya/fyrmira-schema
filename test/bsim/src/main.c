@@ -373,15 +373,24 @@ static void check_notification(void)
 	printk("ok: the station notifies alerting in its status\n");
 }
 
+static void read_challenge(uint16_t handle, uint8_t challenge[STATION_CHALLENGE_BYTES])
+{
+	read_attribute(handle);
+	expect(reply.error == 0 && reply.length == STATION_CHALLENGE_BYTES, "a read of the confirmed command gives a challenge");
+	memcpy(challenge, reply.bytes, STATION_CHALLENGE_BYTES);
+}
+
 static void check_security(void)
 {
 	const uint16_t factory_reset_handle = find_value_handle(STATION_FACTORY_RESET_UUID, 0);
-	const uint8_t run_command[] = { STATION_RUN_COMMAND };
-	const uint8_t other_byte[] = { STATION_RUN_COMMAND + 1 };
-	const uint8_t two_bytes[] = { STATION_RUN_COMMAND, STATION_RUN_COMMAND };
+	uint8_t challenge[STATION_CHALLENGE_BYTES] = { 0 };
+	uint8_t wrong_challenge[STATION_CHALLENGE_BYTES];
 	uint8_t expected[MAX_VALUE_BYTES];
 
-	write_attribute(factory_reset_handle, run_command, sizeof run_command);
+	read_attribute(factory_reset_handle);
+	expect(reply.error == BT_ATT_ERR_AUTHENTICATION, "an encrypted command gives no challenge before pairing");
+
+	write_attribute(factory_reset_handle, challenge, sizeof challenge);
 	expect(reply.error == BT_ATT_ERR_AUTHENTICATION, "an encrypted command is refused before pairing");
 
 	if (bt_conn_set_security(station, BT_SECURITY_L2) != 0) {
@@ -389,14 +398,28 @@ static void check_security(void)
 	}
 	wait_for(&secured, "pair with Just Works");
 
-	write_attribute(factory_reset_handle, other_byte, sizeof other_byte);
-	expect(reply.error == BT_ATT_ERR_VALUE_NOT_ALLOWED, "a command write of another byte is refused");
+	write_attribute(factory_reset_handle, challenge, sizeof challenge);
+	expect(reply.error == BT_ATT_ERR_VALUE_NOT_ALLOWED, "a confirmed command is refused before any challenge");
 
-	write_attribute(factory_reset_handle, two_bytes, sizeof two_bytes);
-	expect(reply.error == BT_ATT_ERR_INVALID_ATTRIBUTE_LEN, "a command write of two bytes is refused");
+	read_challenge(factory_reset_handle, challenge);
+	memcpy(wrong_challenge, challenge, sizeof challenge);
+	wrong_challenge[0] ^= 0xff;
+	write_attribute(factory_reset_handle, wrong_challenge, sizeof wrong_challenge);
+	expect(reply.error == BT_ATT_ERR_VALUE_NOT_ALLOWED, "a wrong challenge is refused");
 
-	write_attribute(factory_reset_handle, run_command, sizeof run_command);
-	expect(reply.error == 0, "the encrypted command runs after pairing");
+	write_attribute(factory_reset_handle, challenge, sizeof challenge);
+	expect(reply.error == BT_ATT_ERR_VALUE_NOT_ALLOWED, "a challenge used by a wrong guess is refused");
+
+	read_challenge(factory_reset_handle, challenge);
+	write_attribute(factory_reset_handle, challenge, 1);
+	expect(reply.error == BT_ATT_ERR_INVALID_ATTRIBUTE_LEN, "a challenge of the wrong length is refused");
+
+	read_challenge(factory_reset_handle, challenge);
+	write_attribute(factory_reset_handle, challenge, sizeof challenge);
+	expect(reply.error == 0, "the confirmed command runs on its challenge after pairing");
+
+	write_attribute(factory_reset_handle, challenge, sizeof challenge);
+	expect(reply.error == BT_ATT_ERR_VALUE_NOT_ALLOWED, "a challenge runs the command only once");
 
 	read_attribute(find_value_handle(STATION_MODE_UUID, 0));
 	expect(is_reply(expected, station_mode_encode(expected, STATION_MODE_ECO)), "the factory reset put the mode back to eco");
