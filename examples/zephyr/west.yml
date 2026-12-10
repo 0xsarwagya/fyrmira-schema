@@ -13,6 +13,9 @@ manifest:
           - cmsis
           - cmsis_6
           - hal_nordic
+          # The nRF5340's two cores talk over OpenAMP
+          - libmetal
+          - open-amp
           - mbedtls
           - tf-psa-crypto
           - nrf_hw_models

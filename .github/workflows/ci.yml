@@ -33,6 +33,8 @@ jobs:
   zephyr:
     runs-on: ubuntu-latest
     strategy:
+      # One chip failing still reports the others
+      fail-fast: false
       matrix:
         board: [nrf52840dk/nrf52840, nrf5340dk/nrf5340/cpuapp, nrf54l15dk/nrf54l15/cpuapp]
     steps:
@@ -62,6 +64,8 @@ jobs:
   babblesim:
     runs-on: ubuntu-latest
     strategy:
+      # One chip failing still reports the others
+      fail-fast: false
       matrix:
         station-board: [nrf52_bsim, nrf5340bsim/nrf5340/cpuapp, nrf54l15bsim/nrf54l15/cpuapp]
     env:
