@@ -240,7 +240,8 @@ export function describeMeasurement(measurement: Measurement) {
     measurement.period > 0 && `over ${measurement.period} s`,
     measurement.updateInterval > 0 &&
       `updated every ${measurement.updateInterval} s`,
-    measurement.uncertainty !== undefined && `±${measurement.uncertainty} %`,
+    measurement.uncertainty !== undefined &&
+      `±${measurement.uncertainty} % of the value`,
   ]
     .filter((part) => typeof part === "string")
     .join(", ")

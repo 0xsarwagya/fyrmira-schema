@@ -716,7 +716,7 @@ function readUncertainty({ key, fields, report }: ReaderContext) {
     return uncertainty;
   }
   report(
-    `${key}.measurement has uncertainty ${JSON.stringify(uncertainty)}, which must be a percentage from 0 to ${MAX_UNCERTAINTY_PERCENT} in steps of ${UNCERTAINTY_STEP_PERCENT}`
+    `${key}.measurement has uncertainty ${JSON.stringify(uncertainty)}, which must be a percentage of the reported value from 0 to ${MAX_UNCERTAINTY_PERCENT} in steps of ${UNCERTAINTY_STEP_PERCENT}`
   );
 }
 

@@ -105,7 +105,8 @@ const MEASUREMENT = {
       ...MEASUREMENT_SECONDS,
     },
     uncertainty: {
-      description: "The uncertainty in percent",
+      description:
+        "The maximum error, in percent of the reported value rather than its unit: ±0.5 °C at 25 °C is 2",
       type: "number",
       minimum: 0,
       maximum: MAX_UNCERTAINTY_PERCENT,

@@ -1003,6 +1003,13 @@ test("the ES Measurement descriptor carries the measurement's codes", () => {
   );
 });
 
+test("the header gives the uncertainty as a percent of the value", () => {
+  assert.match(
+    readSensingFileEndingWith(".h"),
+    /measures outdoor, instantaneous, ±1\.5 % of the value/u
+  );
+});
+
 test("a notified sensing value gets an ES Trigger Setting descriptor in Zephyr", () => {
   assert.match(
     readSensingFileEndingWith("_zephyr.c"),
